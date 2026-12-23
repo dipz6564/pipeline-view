@@ -1,14 +1,17 @@
 # Pipeline view
 
+**Open it: https://dipz6564.github.io/pipeline-view/**
+
 A web page that shows what a repository's GitHub Actions runs are doing, in two views:
 
 - **Pipeline:** one row per issue or pull request, one column per stage. A stage that is working lights up with its
   current step, and lights travel from it to what the step uses, such as Claude, Git or the checks. "What is happening"
-  says the same in words. It works live and as a replay.
+  says the same in words. It works live and as a replay. The page always opens here, live.
 - **Board:** issues, pull requests, runs or runners in columns. "Column by" chooses between Stage, State, Status,
-  Workflow and Machine. The strip on top counts every column, and the counts at the top right show only the items in
-  one state. Cards that are working or queued glow, like the working boxes in the pipeline. What runs or failed comes
-  first in each column, except in Workflow, where the newest run does.
+  Workflow and Machine. In the picture on top every column is a core with its count, and its items orbit it: running
+  ones as comets, failed ones red. Click one to go to its card. Each part of a card is its own link: the issue, the pull
+  request, the run, the state (to the run that explains it) and the title. The counts at the top right show only the
+  items in one state. What runs or failed comes first in each column, except in Workflow, where the newest run does.
 
 The name at the top left switches between repositories.
 
@@ -17,10 +20,15 @@ The page is static and has no server. Your browser asks the GitHub API directly,
 - **Token:** a fine-grained token with read access to Actions, Issues and Pull requests, and nothing else, for the
   repositories you want to see. The sign-in form links to GitHub's token page with those permissions filled in. You can
   add repositories or permissions to the token later without making a new one.
-- **Where it stays:** in that browser's local storage, with a cache of finished runs. It is sent only to `api.github.com`.
+- **Where it stays:** in that browser's local storage, with a cache of finished runs and the last picture, which is
+  shown at the next visit until GitHub has answered. The token is sent only to `api.github.com`.
   "Sign out" removes all of it, in every open tab. If a device is lost, revoke the token in your GitHub settings.
 - **Do not host other pages on the same `github.io` address** unless you trust them: they share this storage.
-- **Live** runs about a minute behind. GitHub is asked every 45 seconds, and only while the page is visible.
+- **Live** runs about a minute behind. GitHub is asked every 45 seconds. A new look starts only while the page
+  is visible; one that is under way is finished.
+- Live needs only the steps of recent runs, so it is ready first. The rest of the chosen time loads behind it, and
+  a replay starts once that is here.
+- Without read access to Issues, the board shows only pull requests, and says so.
 - A run that was started again shows only its latest attempt, up to ten minutes later.
 
 The board does not read a GitHub Project. It works out where each item is from labels, pull requests and runs, so it can

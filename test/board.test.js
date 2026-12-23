@@ -36,7 +36,7 @@ test('every item is in exactly one column, whatever the grouping', () => {
   for (const runs of [[run(1, 'claude-gate', 'g')], [run(1, 'tests', 'g')]]) {
     const model = buildModel({ prs: [], runs });
     for (const by of groupings(model.pipeline).filter((b) => !['Workflow', 'Machine'].includes(b))) {
-      assert.deepEqual(boardColumns(by, data, model).flatMap((c) => c.cards.map((k) => k.id)).sort(), ['#1', '#2', '#3', '#4', '#6', 'PR 5'], by);
+      assert.deepEqual(boardColumns(by, data, model).flatMap((c) => c.cards.map((k) => k.id.text)).sort(), ['#1', '#2', '#3', '#4', '#6', 'PR 5'], by);
     }
   }
 });
@@ -45,7 +45,7 @@ test('runs by workflow, and runners by what they do now', () => {
   const job = (runner, start, end) => ({ name: 'j', runner, conclusion: null, start, end, steps: [] });
   const model = buildModel({ prs: [], runs: [run(1, 'tests', 'one', { jobs: [job('m1', 1, 5), job('m2', 1, 5)] }), run(2, 'tests', 'two', { conclusion: 'failure', jobs: [job('m1', 6, null), job('', 6, null)] })] });
   assert.deepEqual(boardColumns('Workflow', {}, model).map((c) => [c.name, c.cards.map((k) => [k.title, k.tone])]), [['tests', [['two', 'Failed'], ['one', 'Done']]]]);
-  assert.deepEqual(boardColumns('Machine', {}, model).map((c) => [c.name, c.cards.map((k) => [k.id, k.tone])]), [['Busy', [['m1', 'Running']]], ['Idle', [['m2', 'Idle']]]]);
+  assert.deepEqual(boardColumns('Machine', {}, model).map((c) => [c.name, c.cards.map((k) => [k.id.text, k.tone])]), [['Busy', [['m1', 'Running']]], ['Idle', [['m2', 'Idle']]]]);
 });
 
 test('a run that was cancelled or skipped is not counted as waiting', () => {
@@ -82,4 +82,29 @@ test('a run named by a commit goes to the open, newest pull request on that comm
   const pr = (number, open) => ({ number, title: '', branch: `b${number}`, sha: 'd'.repeat(40), open });
   const lane = (...prs) => buildModel({ prs, runs: [run(1, 'claude-gate', `claude-gate ${'d'.repeat(40)}`)] }).runs[0].lane;
   assert.deepEqual([lane(pr(8, true), pr(5, false)), lane(pr(8, false), pr(5, true)), lane(pr(8, true), pr(5, true))], ['PR 8', 'PR 5', 'PR 8']);
+});
+
+test('every part of a card leads to its own page', () => {
+  const prs = [{ number: 12, title: '', branch: 'claude/issue-7', sha: 'a', open: true, url: 'pull12' }];
+  const items = [item(7, ['ready'], { url: 'issue7' }), item(12, [], { pull: true, url: 'pull12' })];
+  const runs = [run(1, 'claude-gate', 'g'), run(2, 'claude-review', 'claude-review pr 12', { status: 'in_progress', conclusion: null, end: null, file: 'claude-review.yml', sha: 'f'.repeat(40), jobs: [{ name: 'look', runner: 'm1', url: 'job1', conclusion: null, start: 5, end: null, steps: [] }] })];
+  const model = buildModel({ prs, runs });
+  const data = { repo: 'o/r', prs, items, checks: new Map() };
+  const cards = (by) => boardColumns(by, data, model).flatMap((c) => c.cards);
+  const [issue, pull] = ['#7', 'PR 12'].map((id) => cards('Stage').find((k) => k.id.text === id));
+  assert.deepEqual([issue.id.url, issue.url, issue.refs, issue.state, issue.run], ['issue7', 'issue7', [{ text: 'PR 12', url: 'pull12' }], 'run2', { text: 'Review', url: 'run2' }]);
+  assert.deepEqual([pull.id.url, pull.url, pull.refs], ['pull12', 'pull12', [{ text: '#7', url: 'https://github.com/o/r/issues/7' }]]);
+  const flow = cards('Workflow').find((k) => k.url === 'run2');
+  assert.deepEqual([flow.id, flow.refs, flow.state], [{ text: '#7', url: 'https://github.com/o/r/issues/7' }, [{ text: 'PR 12', url: 'pull12' }, { text: 'fffffff', url: `https://github.com/o/r/commit/${'f'.repeat(40)}` }], 'run2']);
+  assert.equal(boardColumns('Workflow', data, model).find((c) => c.name === 'claude-review').url, 'https://github.com/o/r/actions/workflows/claude-review.yml');
+  const machine = cards('Machine')[0];
+  assert.deepEqual([machine.id, machine.title, machine.url, machine.refs[0].text, machine.run], [{ text: 'm1', url: '' }, 'look', 'job1', '#7', { text: 'claude-review', url: 'run2' }]);
+});
+
+test('a failed item leads to what failed', () => {
+  const prs = [{ number: 5, title: '', branch: 'x', sha: 'a', open: true, url: 'pull5' }];
+  const data = { repo: 'o/r', prs, items: [item(5, [], { pull: true, url: 'pull5' })], checks: new Map([['a', 'failed']]) };
+  const card = (runs) => boardColumns('State', data, buildModel({ prs, runs: [run(1, 'claude-gate', 'g'), ...runs] })).find((c) => c.name === 'Failed').cards[0];
+  assert.equal(card([]).state, 'pull5/checks');
+  assert.equal(card([run(2, 'ci', 'a', { branch: 'x', conclusion: 'failure' }), run(3, 'ci', 'b', { branch: 'x' })]).state, 'run2');
 });
