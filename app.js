@@ -26,6 +26,7 @@ let view = 'runs';
 let mode = 'replay';
 let playing = !calm;
 let started = false;
+let loaded = false; // this repository and time have been read completely once
 let selected = null;
 let lights = []; // { step, at }: lights on their way
 const lit = new Map(); // stage or tool -> { step, at, bad }: the last step seen there
@@ -144,6 +145,10 @@ function current(runs) {
   return { run, state: run ? stateAt(run, t) : 'none', count: begun.length, going: going.length };
 }
 // How brightly a place shines, and for which step: fully while a step runs there, then fading.
+function light(key, step, clock) {
+  const last = lit.get(key);
+  if (!last?.bad || clock - last.at > GLOW) lit.set(key, { step, at: clock }); // a failure stays visible for a moment
+}
 function shine(key, clock, step) {
   const last = lit.get(key);
   const f = last ? 1 - (clock - last.at) / GLOW : 0;
@@ -298,7 +303,7 @@ function draw(clock) {
   g.clearRect(0, 0, cw, ch);
   const rows = columnsAt(plan, ROWS, t);
   const active = model.steps.filter((s) => s.start <= t && t < s.end);
-  for (const s of active) for (const key of [place(s.run), s.kind]) if (!lit.get(key)?.bad) lit.set(key, { step: s, at: clock });
+  for (const s of active) for (const key of [place(s.run), s.kind]) light(key, s, clock);
   const w = L.stage - GAP;
   const h = Math.min(56, L.row - 8);
 
@@ -410,10 +415,7 @@ function mark(before, after, clock) {
   for (const s of model.steps) {
     if (s.start > after) break;
     if (s.start > before) {
-      for (const key of [place(s.run), s.kind]) {
-        const last = lit.get(key);
-        if (!last?.bad || clock - last.at > GLOW) lit.set(key, { step: s, at: clock }); // a failure stays visible
-      }
+      for (const key of [place(s.run), s.kind]) light(key, s, clock);
       if (!calm && lights.length < MAX_LIGHTS) lights.push({ step: s, at: clock });
       sent.set(s, clock);
     }
@@ -508,7 +510,7 @@ function panel() {
   if (!cards.length) {
     const li = old.get('none') || el('li', { className: 'none' });
     li.dataset.run = 'none';
-    const said = model.runs.length ? 'Nothing is running at this moment.' : !data || data.loading || data.error ? 'Waiting for the first runs.' : 'Nothing ran in this time.';
+    const said = !loaded ? 'Waiting for the first runs.' : model.runs.length ? 'Nothing is running at this moment.' : 'Nothing ran in this time.';
     if (li.textContent !== said) li.textContent = said;
     cards.push(li);
   }
@@ -583,7 +585,7 @@ function drawBoard() {
     const all = expanded.has(`${by}/${c.name}`);
     return { name: c.name, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
-  const empty = !counts.length && !data.loading && !data.error && (fromRuns || !data.itemsError);
+  const empty = !counts.length && loaded && !data.error && (fromRuns || !data.itemsError);
   const stamp = JSON.stringify([by, only, columns, counts, empty]);
   if (stamp === drawn) return;
   drawn = stamp;
@@ -631,7 +633,7 @@ function drawBoard() {
   if (empty) box.append(el('p', { textContent: fromRuns ? 'No runs in this time. Choose a longer one.' : 'No open issues or pull requests, and none closed in the last 7 days.' }));
   box.scrollLeft = left;
   for (const c of box.querySelectorAll('section')) c.lastChild.scrollTop = tops[c.dataset.name] || 0;
-  if (focus) linksIn(focus[0]).find((a) => a.dataset.id === focus[1] && a.href === focus[2])?.focus({ preventScroll: true });
+  if (focus) [...linksIn(focus[0]), ...box.querySelectorAll('a')].find((a) => a.dataset.id === focus[1] && a.href === focus[2])?.focus({ preventScroll: true });
   if (again) [...$(again[0]).querySelectorAll('button')].find((b) => b.dataset.key === again[1])?.focus({ preventScroll: true });
 }
 const NOTES = {
@@ -653,6 +655,7 @@ function load() {
     if (data.denied) return signOut(data.error);
     model = buildModel(data);
     keepLights();
+    loaded ||= !data.loading && !data.error;
     plan = assignColumns(model, ROWS);
     if (!started || mode === 'live') from = data.from;
     to = data.now;
@@ -697,7 +700,7 @@ $('by').onchange = () => { keep(KEYS.by, $('by').value); drawBoard(); };
 $('live').onclick = () => { setMode('live'); load(); };
 $('replay').onclick = () => { setMode('replay'); t = from; setPlaying(true); };
 $('play').onclick = () => { if (!playing && t >= to) t = from; setPlaying(!playing); };
-$('hours').onchange = () => { started = false; clearLights(); load(); };
+$('hours').onchange = () => { started = loaded = false; clearLights(); load(); };
 $('scrub').oninput = (e) => {
   if (mode === 'live') setMode('replay');
   started = true;
@@ -775,7 +778,7 @@ function reset() {
   only = null;
   expanded.clear();
   selected = null;
-  started = false;
+  started = loaded = false;
   shown = drawn = '';
   for (const id of ['columns', 'flow', 'tones']) $(id).replaceChildren();
   set('note', '');
