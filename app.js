@@ -560,6 +560,21 @@ let drawn = '';
 const URGENT = ['Running', 'Queued', 'Failed', 'Blocked'];
 const TONES = [...URGENT, 'Waiting', 'Done', 'Cancelled', 'Skipped', 'Idle'];
 const WAY = ['Plan', 'Build', 'Review', 'UI review', 'Gate'];
+// The sign inside each state's ring.
+const MARKS = {
+  Running: 'M12 2.5a9.5 9.5 0 0 1 9.5 9.5', Queued: 'M12 7v5l3 2', Failed: 'M9 9l6 6M15 9l-6 6', Blocked: 'M8 12h8', Waiting: '', Done: 'M8 12.5l2.8 2.8L16 9.5',
+  Cancelled: 'M8.5 15.5l7-7', Skipped: 'M8.5 15.5l7-7', Idle: 'M12 12h.01',
+};
+function stateMark(tone) {
+  const make = (tag, attrs, ...kids) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    node.append(...kids);
+    return node;
+  };
+  return make('svg', { class: `mark ${tone.toLowerCase()}`, viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+    make('circle', { class: 'ring', cx: 12, cy: 12, r: 9.5 }), make('path', { class: 'sign', d: MARKS[tone] }));
+}
 const wayAt = (stage) => (['Assess', 'Design', 'Ready'].includes(stage) ? 0 : WAY.indexOf(stage));
 const tally = (cards) => TONES.map((tone) => [tone, cards.filter((c) => c.tone === tone).length]).filter(([, n]) => n);
 function drawBoard() {
@@ -578,6 +593,7 @@ function drawBoard() {
   const groups = boardColumns(by, data, model);
   const counts = tally(groups.flatMap((c) => c.cards));
   if (only && !counts.some(([tone]) => tone === only)) only = null;
+  const hot = (tone) => URGENT.includes(tone) && !(fromRuns && tone === 'Failed');
   const columns = groups.map((c) => {
     let cards = only ? c.cards.filter((k) => k.tone === only) : c.cards;
     if (!fromRuns) cards = [...cards].sort((a, b) => (URGENT.indexOf(a.tone) + 1 || 9) - (URGENT.indexOf(b.tone) + 1 || 9));
@@ -611,22 +627,28 @@ function drawBoard() {
     li.firstChild.setAttribute('aria-pressed', only === tone);
     return li;
   }));
-  $('flow').replaceChildren(...columns.map((c) => button(c.name, { disabled: !c.total, title: `Go to ${c.name}`, onclick: () => [...box.children].find((s) => s.dataset.name === c.name)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' }) },
-    el('b', { textContent: c.total }), el('span', { textContent: c.name }), bar(c.tones))));
+  const lastStep = by === 'Stage' ? columns.findIndex((c) => c.name === 'Gate') : 0;
+  $('flow').replaceChildren(...columns.map((c, i) => {
+    const tone = c.tones.find(([name]) => hot(name))?.[0];
+    const li = button(c.name, { className: tone ? `hot ${tone.toLowerCase()}` : '', disabled: !c.total, title: `Go to ${c.name}`, onclick: () => [...box.children].find((s) => s.dataset.name === c.name)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' }) },
+      el('b', { textContent: c.total }), el('span', { textContent: c.name }), bar(c.tones));
+    if (i && i <= lastStep) li.className = 'next';
+    return li;
+  }));
   box.replaceChildren(...columns.filter((c) => c.total).map((c) => {
     const list = el('ul', {}, ...c.cards.map((k) => {
       const at = model.pipeline && (by === 'State' || by === 'Status') && k.tone !== 'Done' ? wayAt(k.stage) : -1;
-      const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.map((_, i) => el('i', { className: i < at ? 'past' : i === at ? 'here' : '' })))];
-      const li = el('li', { className: `${k.tone.toLowerCase()}${URGENT.includes(k.tone) && !(fromRuns && k.tone === 'Failed') ? ' urgent' : ''}` }, el('a', { href: k.url, target: '_blank', rel: 'noreferrer' },
-        el('span', { className: 'top' }, el('b', { textContent: k.id }), ...(!URGENT.includes(k.tone) ? [] : [el('span', { className: 'tone', textContent: k.tone })])),
-        el('span', { className: 'title', textContent: k.title }), ...way, el('span', { className: 'when', textContent: k.when })));
+      const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.flatMap((_, i) => [...(i ? [el('s')] : []), i === at ? stateMark(k.tone) : el('i', { className: i < at ? 'past' : '' })]))];
+      const li = el('li', { className: `${k.tone.toLowerCase()}${hot(k.tone) ? ' urgent' : ''}` }, el('a', { href: k.url, target: '_blank', rel: 'noreferrer' },
+        el('span', { className: 'top' }, stateMark(k.tone), el('b', { textContent: k.id }), ...(!URGENT.includes(k.tone) ? [] : [el('span', { className: 'tone', textContent: k.tone })])),
+        el('span', { className: 'title', textContent: k.title }), el('span', { className: 'foot' }, el('span', { className: 'when', textContent: k.when }), ...way)));
       li.firstChild.dataset.id = k.id;
       return li;
     }));
     if (c.total > c.cards.length) {
       list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); linksIn(c.name)[c.cards.length]?.focus({ preventScroll: true }); } })));
     }
-    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, c.name, el('span', { textContent: c.total })), list);
+    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, ...(TONES.includes(c.name) ? [stateMark(c.name)] : []), c.name, el('span', { textContent: c.total })), list);
     section.dataset.name = c.name;
     return section;
   }));
