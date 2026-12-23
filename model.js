@@ -76,7 +76,8 @@ export function buildModel({ runs, prs }) {
   const pullLane = (p) => (/^claude\/issue-\d+/.test(p.branch) ? branchLane(p.branch) : `PR ${p.number}`);
   const shaLane = new Map();
   for (const r of runs) if (r.branch && r.branch !== 'main') shaLane.set(r.sha, branchLane(r.branch));
-  for (const p of prs) shaLane.set(p.sha, pullLane(p));
+  // The last one set wins: an open pull request before a closed one, then the newest.
+  for (const p of [...prs].sort((x, y) => !!x.open - !!y.open || x.number - y.number)) shaLane.set(p.sha, pullLane(p));
   const laneOf = (r, depth = 0) => {
     const merged = r.title.match(/^Merge pull request #(\d+) from [^/\s]+\/(\S+)/);
     if (merged) return byNumber.has(+merged[1]) ? pullLane(byNumber.get(+merged[1])) : branchLane(merged[2]);

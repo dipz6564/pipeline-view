@@ -71,3 +71,9 @@ test('the runs of a pull request stay in its thread, whatever its branch is call
   assert.deepEqual(lanes(main.prs, main.runs), ['PR 5']);
   assert.deepEqual(place([item(5, [], { pull: true })], main), ['Review/Running']);
 });
+
+test('a run named by a commit goes to the open, newest pull request on that commit', () => {
+  const pr = (number, open) => ({ number, title: '', branch: `b${number}`, sha: 'd'.repeat(40), open });
+  const lane = (...prs) => buildModel({ prs, runs: [run(1, 'claude-gate', `claude-gate ${'d'.repeat(40)}`)] }).runs[0].lane;
+  assert.deepEqual([lane(pr(8, true), pr(5, false)), lane(pr(8, false), pr(5, true)), lane(pr(8, true), pr(5, true))], ['PR 8', 'PR 5', 'PR 8']);
+});
