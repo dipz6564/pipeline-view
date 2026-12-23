@@ -64,10 +64,10 @@ export function placeItems({ items, prs, checks }, model) {
   });
 }
 
-const runTone = (r) => (r.status !== 'completed' ? (r.status === 'in_progress' ? 'Running' : 'Queued') : failed(r.conclusion) ? 'Failed' : r.conclusion === 'success' ? 'Done' : 'Waiting');
+const runTone = (r) => (r.status !== 'completed' ? (r.status === 'in_progress' ? 'Running' : 'Queued') : failed(r.conclusion) ? 'Failed' : ({ success: 'Done', cancelled: 'Cancelled', skipped: 'Skipped', neutral: 'Skipped' }[r.conclusion] || 'Waiting'));
 const runWord = (r) => (r.status !== 'completed' ? runTone(r).toLowerCase() : { success: 'done', failure: 'failed' }[r.conclusion] || String(r.conclusion).replaceAll('_', ' '));
 
-// Returns [{ name, cards: [{ id, title, url, tone, note, at }] }]. `tone` is one of STATES.
+// Returns [{ name, cards: [{ id, title, url, tone, note, at }] }]. `tone` is one of STATES, or Cancelled, Skipped or Idle.
 export function boardColumns(by, data, model) {
   if (by === 'Workflow') {
     const names = [...new Set(model.runs.map((r) => r.workflow))].sort();
@@ -86,7 +86,7 @@ export function boardColumns(by, data, model) {
       if (!known || later < 0) last.set(j.runner, { j, r });
     }
     const cards = [...last].sort(([a], [b]) => a.localeCompare(b)).map(([name, { j, r }]) => ({
-      id: name, title: `${r.lane ? `${r.lane} ` : ''}${j.name}`, url: r.url, tone: j.end == null ? 'Running' : 'Waiting', note: j.end == null ? 'started' : 'last job ended', at: j.end ?? j.start,
+      id: name, title: `${r.lane ? `${r.lane} ` : ''}${j.name}`, url: r.url, tone: j.end == null ? 'Running' : 'Idle', note: j.end == null ? 'started' : 'last job ended', at: j.end ?? j.start,
     }));
     return [{ name: 'Busy', cards: cards.filter((c) => c.tone === 'Running') }, { name: 'Idle', cards: cards.filter((c) => c.tone !== 'Running') }];
   }
@@ -96,7 +96,7 @@ export function boardColumns(by, data, model) {
   return { Stage: STAGES, State: STATES, Status: STATUSES }[by].map((name) => ({
     name,
     cards: items.filter((i) => column(i) === name).map((i) => ({
-      id: `${i.pull ? 'PR ' : '#'}${i.number}`, title: i.title, url: i.run?.url || i.url, tone: model.pipeline || i.run || i.closed ? i.state : 'Waiting',
+      id: `${i.pull ? 'PR ' : '#'}${i.number}`, title: i.title, url: i.run?.url || i.url, stage: i.stage, tone: model.pipeline || i.run || i.closed ? i.state : 'Waiting',
       note: i.closed ? (i.merged ? 'merged' : 'closed') : i.run ? `${i.run.stationName} ${i.state.toLowerCase()} since` : by === 'Stage' || !model.pipeline ? 'updated' : `${i.stage}, updated`,
       at: i.closed || (i.run ? i.run.start : i.updated),
     })),

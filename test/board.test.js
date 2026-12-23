@@ -45,7 +45,13 @@ test('runs by workflow, and runners by what they do now', () => {
   const job = (runner, start, end) => ({ name: 'j', runner, conclusion: null, start, end, steps: [] });
   const model = buildModel({ prs: [], runs: [run(1, 'tests', 'one', { jobs: [job('m1', 1, 5), job('m2', 1, 5)] }), run(2, 'tests', 'two', { conclusion: 'failure', jobs: [job('m1', 6, null), job('', 6, null)] })] });
   assert.deepEqual(boardColumns('Workflow', {}, model).map((c) => [c.name, c.cards.map((k) => [k.title, k.tone])]), [['tests', [['two', 'Failed'], ['one', 'Done']]]]);
-  assert.deepEqual(boardColumns('Machine', {}, model).map((c) => [c.name, c.cards.map((k) => k.id)]), [['Busy', ['m1']], ['Idle', ['m2']]]);
+  assert.deepEqual(boardColumns('Machine', {}, model).map((c) => [c.name, c.cards.map((k) => [k.id, k.tone])]), [['Busy', [['m1', 'Running']]], ['Idle', [['m2', 'Idle']]]]);
+});
+
+test('a run that was cancelled or skipped is not counted as waiting', () => {
+  const ended = ['cancelled', 'neutral', 'action_required'];
+  const model = buildModel({ prs: [], runs: ended.map((conclusion, i) => run(i + 1, 'tests', conclusion, { conclusion })) });
+  assert.deepEqual(boardColumns('Workflow', {}, model)[0].cards.map((k) => [k.title, k.tone]).sort(), [['action_required', 'Waiting'], ['cancelled', 'Cancelled'], ['neutral', 'Skipped']]);
 });
 
 test('a repository without the pipeline gets its own workflows as stations, and main is a thread', () => {
