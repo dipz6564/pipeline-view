@@ -7,7 +7,8 @@ A web page that shows what a repository's GitHub Actions runs are doing, in two 
   says the same in words. It works live and as a replay.
 - **Board:** issues, pull requests, runs or runners in columns. "Column by" chooses between Stage, State, Status,
   Workflow and Machine. The strip on top counts every column, and the counts at the top right show only the items in
-  one state. What runs or failed comes first in each column, except in Workflow, where the newest run does.
+  one state. Cards that are working or queued glow, like the working boxes in the pipeline. What runs or failed comes
+  first in each column, except in Workflow, where the newest run does.
 
 The name at the top left switches between repositories.
 
