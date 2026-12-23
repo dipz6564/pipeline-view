@@ -10,6 +10,8 @@ const KEEP = 73 * HOUR; // finished runs are forgotten after this; the longest w
 const CLOSED = 168 * HOUR; // closed issues and pull requests stay on the board this long
 const RELIST = 600_000; // the whole window is listed again this often, to catch older runs that were started again
 const EARLIER = 6 * HOUR; // a run can be created this long before the window and still be active in it
+const LATELY = HOUR; // the live picture needs the steps of runs that ended this recently
+const NO_ISSUES = 'Only pull requests are shown, because this token may not read issues. Give it "Issues: read" on GitHub and they appear here within a minute.';
 const ms = (iso) => (iso && !iso.startsWith('0001') ? Date.parse(iso) : null);
 
 export function github(token, fetcher = fetch) {
@@ -31,7 +33,8 @@ export function github(token, fetcher = fetch) {
   };
 }
 
-// `limit` is shared by the stores of one token: when GitHub refuses one, the others wait as well. `cache` is shared too.
+// `limit` is shared by the stores of one token: when GitHub refuses one, the others wait as well. `cache` is shared too:
+// load and save keep the jobs of finished runs, recall and remember the last picture of a repository.
 export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), save() {} }, limit = { until: 0, message: '' }, now = Date.now }) {
   const runs = new Map();
   const jobs = new Map(Object.entries(cache.load())); // "id-attempt" -> { end, jobs } of a finished run
@@ -43,6 +46,8 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
   let itemsWholeAt = -Infinity;
   let itemsCut = '';
   let itemsError = '';
+  let itemsRefused = false; // the token may not read issues, or the repository has none
+  let pulls = []; // the pull requests as board items, for when the issues are refused
   let since = Infinity;
   let listedAt = 0;
   let wholeAt = -Infinity;
@@ -50,13 +55,20 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
   let error = '';
   let denied = false;
   let cut = false;
-  let missing = 0;
+  let listing = false; // the lists of this refresh are not all here yet
+  let stale = false; // what is shown is from the last visit
   let working = null;
+  let behind = null; // loads the steps of older runs, while refreshes go on
+  let behindFrom = Infinity;
+  let behindFailed = false; // since the last refresh began
   let refreshedAt = -Infinity;
 
   const get = (path) => {
     if (stopped) throw new Error('Stopped');
-    return fetchJson(path);
+    return fetchJson(path).catch((e) => {
+      if (e.until) Object.assign(limit, { until: e.until, message: e.message }); // at once, so that nothing else is asked
+      throw e;
+    });
   };
   const keyOf = (r) => `${r.id}-${r.attempt}`;
   // The branch of a fork is written "owner:branch", so that it is not taken for the branch of the same name here.
@@ -64,7 +76,7 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
   const pullBranch = (p) => (p.base?.repo && p.head.repo?.full_name !== p.base.repo.full_name ? p.head.label || `fork:${p.head.ref}` : p.head.ref);
   const toRun = (r) => ({
     id: r.id, attempt: r.run_attempt, workflow: r.path.split('@')[0].split('/').at(-1).replace(/\.ya?ml$/, ''), title: r.display_title, status: r.status, conclusion: r.conclusion,
-    branch: runBranch(r), sha: r.head_sha, url: r.html_url, start: ms(r.run_attempt > 1 ? r.run_started_at : r.created_at), end: r.status === 'completed' ? ms(r.updated_at) : null,
+    file: r.path.split('@')[0].replace(/^(\.github\/workflows|dynamic)\//, ''), branch: runBranch(r), sha: r.head_sha, url: r.html_url, start: ms(r.run_attempt > 1 ? r.run_started_at : r.created_at), end: r.status === 'completed' ? ms(r.updated_at) : null,
   });
 
   const toItem = (i) => ({
@@ -72,24 +84,38 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
     merged: Boolean(i.pull_request?.merged_at), closed: ms(i.closed_at), updated: ms(i.updated_at),
   });
 
-  async function pages(path, key, max) {
-    const out = [];
-    for (let page = 1; page <= max; page += 1) {
+  // The first page tells whether there are more; those are then asked for together, all when GitHub says how many there
+  // are, else a few at a time. `first` gets the first page as soon as it is here.
+  async function pages(path, key, max, first = () => {}) {
+    const ask = async (page) => {
       const data = await get(`${path}&per_page=100&page=${page}`);
-      const batch = key ? data[key] : data;
-      out.push(...batch);
-      if (batch.length < 100) return { items: out, more: false };
+      return key ? { list: data[key], total: data.total_count } : { list: data };
+    };
+    const { list: out, total } = await ask(1);
+    first(out);
+    const last = total == null ? max : Math.min(max, Math.ceil(total / 100));
+    let full = out.length === 100;
+    for (let page = 2; full && page <= last;) {
+      const size = total == null ? Math.min(3, last - page + 1) : last - page + 1;
+      for (const { list } of await Promise.all(Array.from({ length: size }, (_, i) => ask(page + i)))) {
+        out.push(...list);
+        full = list.length === 100;
+      }
+      page += size;
     }
-    return { items: out, more: true };
+    return { items: out, more: full && last === max };
   }
 
   async function loadJobs(r) {
     const list = await pages(`repos/${repo}/actions/runs/${r.id}/jobs?filter=latest`, 'jobs', 5);
     r.jobs = list.items.map((j) => ({
-      name: j.name, runner: j.runner_name || '', conclusion: j.conclusion, start: ['in_progress', 'completed'].includes(j.status) ? ms(j.started_at) : null, end: j.status === 'completed' ? ms(j.completed_at) : null,
+      name: j.name, url: j.html_url || '', runner: j.runner_name || '', conclusion: j.conclusion, start: ['in_progress', 'completed'].includes(j.status) ? ms(j.started_at) : null, end: j.status === 'completed' ? ms(j.completed_at) : null,
       steps: (j.steps || []).map((s) => ({ name: s.name, conclusion: s.conclusion, start: ms(s.started_at), end: ms(s.completed_at) })),
     }));
     if (r.status === 'completed') jobs.set(keyOf(r), { end: r.end, jobs: r.jobs });
+    // The runs may have been listed again meanwhile.
+    const listed = runs.get(r.id);
+    if (listed?.attempt === r.attempt && listed.status === r.status) listed.jobs = r.jobs;
   }
 
   function save() {
@@ -98,8 +124,41 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
     cache.save(Object.fromEntries(Object.entries(all).filter(([, known]) => known.end >= now() - KEEP)));
   }
 
+  const has = (r) => (r.status === 'completed' ? jobs.has(keyOf(r)) : Boolean(r.jobs));
+  const lacking = (from) => [...runs.values()].filter((r) => r.conclusion !== 'skipped' && (r.end ?? Infinity) >= from && !has(r));
+
+  // The picture of the last visit, shown until GitHub has answered.
+  function recall() {
+    try {
+      const last = cache.recall?.(repo);
+      if (!last || ![last.runs, last.items, last.prs, last.pulls, last.checks].every(Array.isArray)) return;
+      const known = last.runs.map((r) => [r.id, { ...r, jobs: jobs.get(keyOf(r))?.jobs || null }]);
+      const cards = last.items.map((i) => [i.number, i]);
+      const commits = new Map(last.checks);
+      for (const [id, r] of known) runs.set(id, r);
+      for (const [n, i] of cards) items.set(n, i);
+      for (const [sha, state] of commits) checks.set(sha, state);
+      ({ prs, pulls, itemsRefused, itemsError } = last);
+      stale = true;
+    } catch { /* unreadable: start empty */ }
+  }
+  function remember() {
+    if (stopped) return;
+    const open = new Set(prs.filter((p) => p.open).map((p) => p.sha));
+    cache.remember?.(repo, { runs: [...runs.values()].map(({ jobs: _, ...r }) => r), prs, pulls, items: [...items.values()], checks: [...checks].filter(([sha]) => open.has(sha)), itemsRefused, itemsError });
+  }
+
+  async function refreshPulls() {
+    if (now() - prsAt <= 300_000) return;
+    const [open, all] = await Promise.all([pages(`repos/${repo}/pulls?state=open`, null, 3), pages(`repos/${repo}/pulls?state=all`, null, 2)]);
+    const byNumber = new Map([...all.items, ...open.items].map((p) => [p.number, p]));
+    prs = [...byNumber.values()].map((p) => ({ number: p.number, title: p.title, branch: pullBranch(p), sha: p.head.sha, open: p.state === 'open', url: p.html_url }));
+    pulls = [...byNumber.values()].map((p) => toItem({ ...p, labels: p.labels || [], pull_request: p }));
+    prsAt = now();
+  }
+
   // Everything open and what closed lately; between whole lists only what changed since the last look.
-  async function refreshItems() {
+  async function refreshItems(pullsDone) {
     const asked = now();
     const whole = asked - itemsWholeAt >= RELIST;
     const iso = (t) => new Date(t).toISOString().slice(0, 19) + 'Z';
@@ -115,7 +174,10 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
       itemsWholeAt = asked;
       itemsCut = lists.some((l) => l.more) ? 'Only the newest 1000 open and 1000 closed items are shown.' : '';
     }
-    itemsError = itemsCut;
+    await pullsDone.catch(() => {}); // that refusal is reported by itself
+    // Without the permission GitHub may also answer with a list that leaves things out.
+    itemsRefused = !itemsCut && prs.some((p) => p.open) && ![...items.values()].some((i) => i.pull);
+    itemsError = itemsRefused ? NO_ISSUES : itemsCut;
   }
   // Whether the newest finished run of any check failed on the commit of each open pull request.
   async function refreshChecks() {
@@ -139,89 +201,125 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
     for (const { sha } of open) note(sha, [...runs.values()].filter((r) => r.sha === sha));
   }
 
-  async function refresh(from) {
-    if (now() - prsAt > 300_000) {
-      const [open, all] = await Promise.all([pages(`repos/${repo}/pulls?state=open`, null, 3), pages(`repos/${repo}/pulls?state=all`, null, 2)]);
-      const byNumber = new Map([...all.items, ...open.items].map((p) => [p.number, p]));
-      prs = [...byNumber.values()].map((p) => ({ number: p.number, title: p.title, branch: pullBranch(p), sha: p.head.sha, open: p.state === 'open' }));
-      prsAt = now();
-    }
-    // The runs stay visible when the token may not read issues.
-    try {
-      await refreshItems();
-    } catch (e) {
-      if (e.status !== 403 && e.status !== 404 && e.status !== 410) throw e;
-      if (e.until) throw e;
-      itemsError = e.status === 410 ? 'Issues are switched off in this repository.' : 'The token may not read issues. Give it "Issues: read" on GitHub, under Settings, Developer settings, Fine-grained tokens.';
-    }
-    const whole = from < since || now() - wholeAt >= RELIST;
-    const asked = now();
-    const created = new Date(whole ? from - EARLIER : listedAt - HOUR).toISOString().slice(0, 19);
-    const list = await pages(`repos/${repo}/actions/runs?created=${encodeURIComponent(`>=${created}Z`)}`, 'workflow_runs', 10);
-    if (whole) cut = list.more;
-    const found = list.items;
-    const seen = new Set(found.map((r) => r.id));
-    // Runs that are still going but older than this list.
-    for (const r of [...runs.values()]) {
-      if (r.status === 'completed' || seen.has(r.id)) continue;
-      try {
-        found.push(await get(`repos/${repo}/actions/runs/${r.id}`));
-      } catch (e) {
-        if (e.status !== 404) throw e;
-        runs.delete(r.id);
-      }
-    }
-    for (const raw of found) {
+  function take(list) {
+    for (const raw of list) {
       const r = toRun(raw);
       const known = runs.get(r.id);
       r.jobs = jobs.get(keyOf(r))?.jobs || (known?.attempt === r.attempt && known.jobs) || null;
       runs.set(r.id, r);
     }
+  }
+  async function refreshRuns(from) {
+    const whole = from < since || now() - wholeAt >= RELIST;
+    const asked = now();
+    const created = new Date(whole ? from - EARLIER : listedAt - HOUR).toISOString().slice(0, 19);
+    const list = await pages(`repos/${repo}/actions/runs?created=${encodeURIComponent(`>=${created}Z`)}`, 'workflow_runs', 10, take);
+    take(list.items);
+    if (whole) cut = list.more;
+    const seen = new Set(list.items.map((r) => r.id));
+    // Runs that are still going but older than this list.
+    const older = [...runs.values()].filter((r) => r.status !== 'completed' && !seen.has(r.id));
+    await inParallel(older, async (r) => take([await get(`repos/${repo}/actions/runs/${r.id}`)]));
     if (whole) {
       since = from;
       wholeAt = asked;
     }
     for (const r of [...runs.values()]) if (r.end !== null && r.end < now() - KEEP) runs.delete(r.id);
     listedAt = asked;
-
-    // Newest first, so the live end of the board fills before the past.
-    const todo = [...runs.values()].filter((r) => r.conclusion !== 'skipped' && (r.end ?? Infinity) >= from && !jobs.has(keyOf(r))).sort((a, b) => b.start - a.start);
-    missing = todo.length;
+  }
+  // Works through the runs, a few at a time. One that was deleted on GitHub meanwhile is forgotten.
+  async function inParallel(todo, work) {
     let failure = null;
-    let asks = 0;
     await Promise.all(Array.from({ length: PARALLEL }, async () => {
       while (todo.length && !failure) {
         const r = todo.shift();
         try {
-          await loadJobs(r);
-          asks += 1;
-          if (asks % 100 === 0) save(); // a long first load survives a closed tab
+          if (now() < limit.until) throw Object.assign(new Error(limit.message), { until: limit.until });
+          await work(r);
         } catch (e) {
-          if (e.status === 404) runs.delete(r.id); // deleted on GitHub meanwhile
+          if (e.status === 404) runs.delete(r.id);
           else failure = e;
         }
-        missing -= 1;
       }
     }));
-    if (stopped) return;
-    for (const [key, known] of jobs) if (!(known.end >= now() - KEEP)) jobs.delete(key);
-    save();
     if (failure) throw failure;
-    await refreshChecks();
   }
+  // Runs that are going first, then newest first, so the live end of the board fills before the past.
+  async function loadAll(list) {
+    const todo = list.sort((a, b) => (b.end ?? Infinity) - (a.end ?? Infinity) || b.start - a.start);
+    let asks = 0;
+    try {
+      await inParallel(todo, async (r) => {
+        await loadJobs(r);
+        asks += 1;
+        if (asks % 100 === 0) save(); // a long first load survives a closed tab
+      });
+    } finally {
+      if (!stopped) {
+        for (const [key, known] of jobs) if (!(known.end >= now() - KEEP)) jobs.delete(key);
+        save();
+      }
+    }
+  }
+  // The steps of what runs now or ended lately belong to the refresh. Those of older runs load behind it, so that they
+  // never hold up the next refresh.
+  async function refreshJobs(from) {
+    const recent = Math.max(from, now() - LATELY);
+    await loadAll([...runs.values()].filter((r) => r.conclusion !== 'skipped' && (r.end ?? Infinity) >= recent && !jobs.has(keyOf(r))));
+    behindFrom = behind ? Math.min(behindFrom, from) : from;
+    behind ||= loadOlder().catch((e) => { behindFailed = true; failedWith(e); }).finally(() => { behind = null; });
+  }
+  async function loadOlder() {
+    const older = () => lacking(Math.max(behindFrom, now() - KEEP)).filter((r) => r.end < now() - LATELY && r.status === 'completed');
+    for (let todo = older(); todo.length && !stopped; todo = older()) await loadAll(todo);
+  }
+  function failedWith(e) {
+    error = e.message;
+    denied = e.status === 401;
+  }
+
+  // Nothing waits for an answer it does not need: the runs do not wait for the issues, and one refusal does not stop the rest.
+  async function refresh(from) {
+    listing = true;
+    const pullsDone = refreshPulls();
+    // The runs stay visible when the token may not read issues.
+    const itemsDone = refreshItems(pullsDone).catch((e) => {
+      if (![403, 404, 410].includes(e.status) || e.until) throw e;
+      itemsRefused = true;
+      itemsError = e.status === 410 ? 'Issues are switched off in this repository, so only pull requests are shown.' : NO_ISSUES;
+    });
+    const runsDone = refreshRuns(from);
+    const lists = Promise.allSettled([pullsDone, itemsDone, runsDone]).then((all) => {
+      listing = false;
+      if (all.some((x) => x.status === 'rejected')) return;
+      stale = false;
+      remember();
+    });
+    const all = await Promise.allSettled([pullsDone, itemsDone, runsDone.then(() => refreshJobs(from)), Promise.all([pullsDone, runsDone]).then(refreshChecks), lists]);
+    // Of several refusals the request limit matters most, then a token that is not accepted.
+    const refusals = all.filter((x) => x.status === 'rejected').map((x) => x.reason);
+    if (refusals.length) throw refusals.find((e) => e.until) || refusals.find((e) => e.status === 401) || refusals[0];
+    remember();
+  }
+  recall();
 
   return {
     // Answers at once with what is known, and refreshes behind it when that is old.
-    read(hours) {
+    // `loading` counts what the picture still needs: all steps of the window, or without `all` only those of what runs
+    // now or ended lately.
+    read(hours, all = true) {
       const from = now() - hours * 3_600_000;
       if (!working && !stopped && now() >= limit.until && (now() - refreshedAt >= REFRESH || (from < since - 60_000 && !error))) {
-        working = refresh(from).then(() => { error = ''; denied = false; }, (e) => { error = e.message; denied = e.status === 401; if (e.until) Object.assign(limit, { until: e.until, message: e.message }); }).finally(() => {
+        behindFailed = false;
+        working = refresh(from).then(() => { if (!behindFailed) { error = ''; denied = false; } }, failedWith).finally(() => {
           refreshedAt = now();
           working = null;
         });
       }
+      const needed = lacking(all ? from : Math.max(from, now() - LATELY)).length;
       return {
-        repo, now: now(), from, error: now() < limit.until ? limit.message : error, denied, cut, loading: working ? Math.max(missing, 1) : 0, prs, items: [...items.values()], checks, itemsError,
+        repo, now: now(), from, error: now() < limit.until ? limit.message : error, denied, cut, loading: !working && !behind ? 0 : (working && listing) || from < since - 60_000 ? Math.max(needed, 1) : needed, stale, prs, checks, itemsError, itemsRefused,
+        items: itemsRefused ? pulls.filter((i) => !i.closed || i.closed >= now() - CLOSED) : [...items.values()],
         runs: [...runs.values()].filter((r) => (r.end ?? Infinity) >= from),
       };
     },
@@ -235,6 +333,6 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
     stop() {
       stopped = true;
     },
-    settled: () => working,
+    settled: () => (working || behind ? (async () => { while (working || behind) await (working || behind); })() : null),
   };
 }

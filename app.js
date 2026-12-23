@@ -1,5 +1,6 @@
 import { STATIONS, KINDS, buildModel, assignColumns, columnsAt, stateAt, failed } from './model.js';
 import { groupings, boardColumns } from './board.js';
+import { createOrbit } from './orbit.js';
 import { createStore, github } from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +24,7 @@ let from = Date.now() - 86_400_000;
 let to = Date.now();
 let t = from;
 let view = 'runs';
-let mode = 'replay';
+let mode = 'live';
 let playing = !calm;
 let started = false;
 let loaded = false; // this repository and time have been read completely once
@@ -469,7 +470,7 @@ function frame(clock) {
       lastPanel = clock;
       panel();
     }
-  }
+  } else if (!calm) orbit.draw(clock);
   requestAnimationFrame(frame);
 }
 
@@ -557,6 +558,8 @@ const ago = (x) => {
 const expanded = new Set();
 let only = null; // show just the items in this state
 let drawn = '';
+const orbit = createOrbit($('sky'), calm);
+let groups = []; // what the board shows now
 const URGENT = ['Running', 'Queued', 'Failed', 'Blocked'];
 const TONES = [...URGENT, 'Waiting', 'Done', 'Cancelled', 'Skipped', 'Idle'];
 const WAY = ['Plan', 'Build', 'Review', 'UI review', 'Gate'];
@@ -589,8 +592,11 @@ function drawBoard() {
   const by = $('by').value;
   const fromRuns = by === 'Workflow' || by === 'Machine';
   $('hours-label').hidden = !fromRuns;
-  set('board-note', !fromRuns && data.itemsError ? data.itemsError : NOTES[by]);
-  const groups = boardColumns(by, data, model);
+  const alert = !fromRuns && data.itemsRefused;
+  set('board-note', !fromRuns && data.itemsError && !alert ? data.itemsError : NOTES[by]);
+  $('board-alert').hidden = !alert;
+  if (alert) set('alert-text', data.itemsError);
+  groups = boardColumns(by, data, model);
   const counts = tally(groups.flatMap((c) => c.cards));
   if (only && !counts.some(([tone]) => tone === only)) only = null;
   const hot = (tone) => URGENT.includes(tone) && !(fromRuns && tone === 'Failed');
@@ -599,9 +605,9 @@ function drawBoard() {
     if (!fromRuns) cards = [...cards].sort((a, b) => (URGENT.indexOf(a.tone) + 1 || 9) - (URGENT.indexOf(b.tone) + 1 || 9));
     const urgent = fromRuns ? 0 : cards.filter((k) => URGENT.includes(k.tone)).length;
     const all = expanded.has(`${by}/${c.name}`);
-    return { name: c.name, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
+    return { name: c.name, url: c.url, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
-  const empty = !counts.length && loaded && !data.error && (fromRuns || !data.itemsError);
+  const empty = !counts.length && loaded && !data.error;
   const stamp = JSON.stringify([by, only, columns, counts, empty]);
   if (stamp === drawn) return;
   drawn = stamp;
@@ -609,14 +615,13 @@ function drawBoard() {
   const left = box.scrollLeft;
   const tops = Object.fromEntries([...box.querySelectorAll('section')].map((c) => [c.dataset.name, c.lastChild.scrollTop]));
   const active = document.activeElement;
-  const focus = box.contains(active) && active.closest('section') ? [active.closest('section').dataset.name, active.dataset.id, active.href] : null;
-  const linksIn = (name) => [...([...box.children].find((s) => s.dataset.name === name)?.querySelectorAll('a, .more') || [])];
+  const sectionOf = (name) => [...box.children].find((s) => s.dataset.name === name);
+  const cardIn = (part, key) => [...(part?.querySelectorAll('.card') || [])].find((li) => li.dataset.id === key);
+  // Which part of which card has the focus, so that it is there again after the cards are made anew.
+  const held = box.contains(active) ? active.closest('.card') : null;
+  const focus = held ? [active.closest('section').dataset.name, held.dataset.id, active.className, active.href] : null;
+  const heldMore = box.contains(active) && !held && active.matches('a, button') ? [active.closest('section').dataset.name, active.className] : null;
   const again = $('tones').contains(active) || $('flow').contains(active) ? [active.closest('ul').id, active.dataset.key] : null;
-  const bar = (tones) => el('span', { className: 'bar' }, ...tones.map(([tone, n]) => {
-    const part = el('i', { className: tone.toLowerCase() });
-    part.style.flexGrow = n;
-    return part;
-  }));
   const button = (key, props, ...kids) => {
     const b = el('button', { type: 'button', ...props }, ...kids);
     b.dataset.key = key;
@@ -630,34 +635,101 @@ function drawBoard() {
   const lastStep = by === 'Stage' ? columns.findIndex((c) => c.name === 'Gate') : 0;
   $('flow').replaceChildren(...columns.map((c, i) => {
     const tone = c.tones.find(([name]) => hot(name))?.[0];
-    const li = button(c.name, { className: tone ? `hot ${tone.toLowerCase()}` : '', disabled: !c.total, title: `Go to ${c.name}`, onclick: () => [...box.children].find((s) => s.dataset.name === c.name)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' }) },
-      el('b', { textContent: c.total }), el('span', { textContent: c.name }), bar(c.tones));
+    const li = button(c.name, { className: tone ? `hot ${tone.toLowerCase()}` : '', disabled: !c.total, title: `Go to ${c.name}`, onclick: (e) => (e.detail && near ? showCard(near) : sectionOf(c.name)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' })) },
+      el('b', { textContent: c.total }), el('span', { textContent: c.name }));
     if (i && i <= lastStep) li.className = 'next';
     return li;
   }));
+  const link = (part, className) => (part.url ? el('a', { className, href: part.url, target: '_blank', rel: 'noreferrer', textContent: part.text }) : el('span', { className, textContent: part.text }));
   box.replaceChildren(...columns.filter((c) => c.total).map((c) => {
     const list = el('ul', {}, ...c.cards.map((k) => {
       const at = model.pipeline && (by === 'State' || by === 'Status') && k.tone !== 'Done' ? wayAt(k.stage) : -1;
       const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.flatMap((_, i) => [...(i ? [el('s')] : []), i === at ? stateMark(k.tone) : el('i', { className: i < at ? 'past' : '' })]))];
-      const li = el('li', { className: `${k.tone.toLowerCase()}${hot(k.tone) ? ' urgent' : ''}` }, el('a', { href: k.url, target: '_blank', rel: 'noreferrer' },
-        el('span', { className: 'top' }, stateMark(k.tone), el('b', { textContent: k.id }), ...(!URGENT.includes(k.tone) ? [] : [el('span', { className: 'tone', textContent: k.tone })])),
-        el('span', { className: 'title', textContent: k.title }), el('span', { className: 'foot' }, el('span', { className: 'when', textContent: k.when }), ...way)));
-      li.firstChild.dataset.id = k.id;
+      const li = el('li', { className: `card ${k.tone.toLowerCase()}${hot(k.tone) ? ' urgent' : ''}` },
+        el('span', { className: 'top' }, stateMark(k.tone), link(k.id, 'id'), ...k.refs.map((r) => link(r, 'ref')), ...(!URGENT.includes(k.tone) ? [] : [link({ text: k.tone, url: k.state }, 'tone')])),
+        link({ text: k.title, url: k.url }, 'title'),
+        el('span', { className: 'foot' }, ...(k.run ? [link(k.run, 'run')] : []), el('span', { className: 'when', textContent: k.when }), ...way));
+      li.dataset.id = k.key;
       return li;
     }));
     if (c.total > c.cards.length) {
-      list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); linksIn(c.name)[c.cards.length]?.focus({ preventScroll: true }); } })));
+      list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); sectionOf(c.name)?.querySelectorAll('.card')[c.cards.length]?.querySelector('a.title')?.focus({ preventScroll: true }); } })));
     }
-    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, ...(TONES.includes(c.name) ? [stateMark(c.name)] : []), c.name, el('span', { textContent: c.total })), list);
+    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, ...(TONES.includes(c.name) ? [stateMark(c.name)] : []), link({ text: c.name, url: c.url }, 'name'), el('span', { className: 'count', textContent: c.total })), list);
+    section.style.setProperty('--glow', glowOf(c));
     section.dataset.name = c.name;
     return section;
   }));
   if (empty) box.append(el('p', { textContent: fromRuns ? 'No runs in this time. Choose a longer one.' : 'No open issues or pull requests, and none closed in the last 7 days.' }));
   box.scrollLeft = left;
   for (const c of box.querySelectorAll('section')) c.lastChild.scrollTop = tops[c.dataset.name] || 0;
-  if (focus) [...linksIn(focus[0]), ...box.querySelectorAll('a')].find((a) => a.dataset.id === focus[1] && a.href === focus[2])?.focus({ preventScroll: true });
+  if (focus) {
+    const same = [...((cardIn(sectionOf(focus[0]), focus[1]) || cardIn(box, focus[1]))?.querySelectorAll('a') || [])];
+    const part = same.filter((a) => a.className === focus[2]);
+    (part.find((a) => a.href === focus[3]) || part[0] || same.find((a) => a.className === 'title'))?.focus({ preventScroll: true });
+  }
+  if (heldMore) sectionOf(heldMore[0])?.querySelector(`.${heldMore[1]}`)?.focus({ preventScroll: true });
   if (again) [...$(again[0]).querySelectorAll('button')].find((b) => b.dataset.key === again[1])?.focus({ preventScroll: true });
+  shape = columns.map((c, i) => ({ name: c.name, color: glowOf(c), tones: c.tones, next: i > 0 && i <= lastStep }));
+  placeOrbit();
 }
+// The color a column glows in: what is urgent there, else what most of it is.
+const glowOf = (c) => {
+  const tone = c.tones.find(([name]) => ['Running', 'Queued'].includes(name))?.[0];
+  if (tone) return GLOWS[tone];
+  if (c.name === 'Needs you') return GLOWS.Blocked;
+  return GLOWS[[...c.tones].sort((a, b) => b[1] - a[1])[0]?.[0]] || GLOWS.Waiting;
+};
+const GLOWS = { Running: '#7d8cff', Queued: '#58a6ff', Failed: '#ff5c6c', Blocked: '#ffb14e', Waiting: '#7680a6', Done: '#3ddba0', Cancelled: '#59617c', Skipped: '#59617c', Idle: '#59617c' };
+
+// ---------- the picture above the columns ----------
+let shape = [];
+let near = null; // the item in orbit under the pointer
+function placeOrbit() {
+  const strip = $('flow');
+  if (view !== 'board') return;
+  if (!strip.children.length) return orbit.set([], performance.now());
+  orbit.size(strip.offsetWidth, strip.offsetHeight);
+  orbit.set(shape.map((c, i) => {
+    const li = strip.children[i];
+    const cards = groups[i].cards.filter((k) => !only || k.tone === only);
+    return { ...c, x: li.offsetLeft + li.offsetWidth / 2, y: ORBIT_Y, room: Math.min(72, li.offsetWidth / 2 - 6), items: cards.map((k) => ({ key: k.key, tone: k.tone, id: k.id.text, title: k.title })) };
+  }), performance.now());
+}
+const ORBIT_Y = 62;
+new ResizeObserver(placeOrbit).observe($('flow'));
+$('flow').onpointermove = $('flow').onpointerdown = (e) => {
+  const r = $('sky').getBoundingClientRect();
+  near = orbit.at(e.clientX - r.left, e.clientY - r.top);
+  $('flow').classList.toggle('near', Boolean(near));
+};
+$('flow').onpointerleave = () => { near = orbit.at(-999, -999); };
+// Brings the card of an item into view, also when it was behind "Show more".
+function showCard(key) {
+  const find = () => [...$('columns').querySelectorAll('.card')].find((li) => li.dataset.id === key);
+  if (!find()) {
+    const c = groups.find((x) => x.cards.some((k) => k.key === key));
+    if (!c) return;
+    expanded.add(`${$('by').value}/${c.name}`);
+    drawBoard();
+  }
+  const card = find();
+  card?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'center', block: 'center' });
+  card?.querySelector('.title').focus({ preventScroll: true });
+}
+// The card under the pointer is lit where the pointer is, and its item is pointed out in the picture.
+$('columns').onpointermove = (e) => {
+  const card = e.target.closest?.('.card');
+  if (!card) return;
+  const r = card.getBoundingClientRect();
+  card.style.setProperty('--x', `${e.clientX - r.left}px`);
+  card.style.setProperty('--y', `${e.clientY - r.top}px`);
+};
+const pointOut = (e) => orbit.pick(e.target.closest?.('.card')?.dataset.id || '');
+$('columns').onpointerover = pointOut;
+$('columns').onpointerleave = () => orbit.pick('');
+$('columns').addEventListener('focusin', pointOut);
+$('columns').addEventListener('focusout', () => orbit.pick(''));
 const NOTES = {
   Stage: 'Worked out from labels, pull requests and runs. Closed items stay for 7 days.',
   State: 'Worked out from labels, pull requests and runs. Closed items stay for 7 days.',
@@ -673,7 +745,8 @@ function load() {
   if (!store) return;
   let wait = 5000;
   if (!document.hidden) {
-    data = store.read(Number($('hours').value));
+    // Only a replay and the machines need the steps of the whole time.
+    data = store.read(Number($('hours').value), view === 'runs' ? mode === 'replay' : $('by').value === 'Machine');
     if (data.denied) return signOut(data.error);
     model = buildModel(data);
     keepLights();
@@ -690,8 +763,8 @@ function load() {
     }
     drawBoard();
     const quiet = !data.loading && !model.runs.length && view === 'runs' ? 'No runs in this time. Choose a longer one.' : '';
-    set('note', data.loading && !started ? `Loading from GitHub, ${data.loading} runs to go` : data.error || quiet || (data.cut && (view === 'runs' || !$('hours-label').hidden) ? 'GitHub lists only the newest 1000 runs' : mode === 'live' && view === 'runs' ? 'About a minute behind' : ''));
-    if (data.loading) wait = 1500;
+    set('note', data.stale && !data.error ? 'Showing your last visit while GitHub answers' : data.loading && !started ? `Loading from GitHub, ${data.loading} runs to go` : data.error || quiet || (data.cut && (view === 'runs' || !$('hours-label').hidden) ? 'GitHub lists only the newest 1000 runs' : mode === 'live' && view === 'runs' ? 'About a minute behind' : ''));
+    if (data.loading) wait = model.runs.length && !data.stale ? 1000 : 250;
   }
   timer = setTimeout(load, wait);
 }
@@ -708,7 +781,6 @@ function setMode(m) {
 }
 function setView(v) {
   view = v;
-  keep(KEYS.view, v);
   document.body.dataset.view = v;
   $('v-runs').setAttribute('aria-pressed', v === 'runs');
   $('v-board').setAttribute('aria-pressed', v === 'board');
@@ -718,9 +790,10 @@ function setView(v) {
 }
 $('v-runs').onclick = () => setView('runs');
 $('v-board').onclick = () => setView('board');
-$('by').onchange = () => { keep(KEYS.by, $('by').value); drawBoard(); };
+$('by').onchange = () => { keep(KEYS.by, $('by').value); load(); };
 $('live').onclick = () => { setMode('live'); load(); };
-$('replay').onclick = () => { setMode('replay'); t = from; setPlaying(true); };
+// A replay starts at the beginning once all its steps are here; load() sees to that.
+$('replay').onclick = () => { setMode('replay'); started = false; setPlaying(true); load(); };
 $('play').onclick = () => { if (!playing && t >= to) t = from; setPlaying(!playing); };
 $('hours').onchange = () => { started = loaded = false; clearLights(); load(); };
 $('scrub').oninput = (e) => {
@@ -744,27 +817,35 @@ canvas.onpointermove = (e) => {
 canvas.onpointerleave = () => { hover = -1; };
 
 // ---------- sign-in and repositories: both stay in this browser ----------
-const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', view: 'pipeline-view.view', by: 'pipeline-view.by' };
+const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', last: 'pipeline-view.last', by: 'pipeline-view.by' };
+const saved = (key) => {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+};
+const saveAs = (key, value) => {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch { /* storage is full: it is asked for again next time */ }
+};
 const cache = {
-  load() {
-    try {
-      return JSON.parse(localStorage.getItem(KEYS.jobs)) || {};
-    } catch {
-      return {};
-    }
+  load: () => saved(KEYS.jobs) || {},
+  save: (jobs) => saveAs(KEYS.jobs, jobs),
+  recall: (repo) => {
+    const last = saved(KEYS.last);
+    return last?.repo === repo ? last : null;
   },
-  save(jobs) {
-    try {
-      localStorage.setItem(KEYS.jobs, JSON.stringify(jobs));
-    } catch { /* storage is full: finished runs are asked for again next time */ }
-  },
+  // Only for the repository on screen, which is the one that opens next time.
+  remember: (repo, picture) => { if (repo === shownRepo) saveAs(KEYS.last, { repo, ...picture }); },
 };
 // Choices matter more than the saved runs, so those make room when the storage is full.
 function keep(key, value) {
   try {
     localStorage.setItem(key, value);
   } catch {
-    localStorage.removeItem(KEYS.jobs);
+    for (const k of [KEYS.jobs, KEYS.last]) localStorage.removeItem(k);
     localStorage.setItem(key, value);
   }
 }
@@ -803,6 +884,8 @@ function reset() {
   started = loaded = false;
   shown = drawn = '';
   for (const id of ['columns', 'flow', 'tones']) $(id).replaceChildren();
+  $('board-alert').hidden = true;
+  orbit.set([], performance.now());
   set('note', '');
 }
 function open(repo) {
@@ -823,7 +906,7 @@ function signOut(message = '') {
   stores.clear();
   limit = { until: 0, message: '' };
   shownRepo = '';
-  for (const k of [KEYS.token, KEYS.jobs]) localStorage.removeItem(k);
+  for (const k of [KEYS.token, KEYS.jobs, KEYS.last]) localStorage.removeItem(k);
   document.title = 'Pipeline view';
   set('signin-error', message);
   $('f-token').value = '';
@@ -851,7 +934,7 @@ $('signin').onsubmit = (e) => {
   open($('f-repo').value.trim());
 };
 $('forget').onclick = () => {
-  for (const k of [KEYS.repo, KEYS.repos, KEYS.view, KEYS.by]) localStorage.removeItem(k);
+  for (const k of [KEYS.repo, KEYS.repos, KEYS.by]) localStorage.removeItem(k);
   signOut();
 };
 // Signing out in one tab ends the others too.
@@ -860,9 +943,10 @@ addEventListener('storage', (e) => {
 });
 document.addEventListener('visibilitychange', load);
 
-localStorage.removeItem('pipeline-view.jobs'); // the first version's saved runs, without runner names
+for (const k of ['jobs', 'view']) localStorage.removeItem(`pipeline-view.${k}`); // left by earlier versions
+setMode('live');
 setPlaying(playing);
 if (localStorage.getItem(KEYS.token) && localStorage.getItem(KEYS.repo)) open(localStorage.getItem(KEYS.repo));
 else signOut();
-setView(localStorage.getItem(KEYS.view) === 'board' ? 'board' : 'runs');
+setView('runs');
 requestAnimationFrame(frame);

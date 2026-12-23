@@ -7,6 +7,12 @@
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <title>Pipeline view</title>
+<link rel="preconnect" href="https://api.github.com" crossorigin>
+<link rel="modulepreload" href="app.js">
+<link rel="modulepreload" href="store.js">
+<link rel="modulepreload" href="model.js">
+<link rel="modulepreload" href="board.js">
+<link rel="modulepreload" href="orbit.js">
 <style>
   :root { color-scheme: dark; --bg: #0f1118; --card: #171a24; --raised: #232838; --line: #262b3b; --text: #eef0f7; --muted: #9198ad; --accent: #7d8cff; --red: #ff5c6c; }
   * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #363c50 transparent; }
@@ -75,67 +81,81 @@
   #scrub::-moz-range-thumb { width: 4px; height: 38px; border: 0; border-radius: 2px; background: #fff; box-shadow: 0 0 0 3px var(--bg); }
   #clock { min-width: 120px; text-align: right; font-variant-numeric: tabular-nums; }
 
-  #items { grid-column: 1 / -1; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 18px 0 0; }
+  @property --turn { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+  body[data-view="board"] { background: radial-gradient(70% 420px at 50% -60px, #1f2759, transparent), radial-gradient(40% 500px at 100% 100%, #14223f, transparent), radial-gradient(40% 500px at 0 100%, #1d1740, transparent), #070913; }
+  body[data-view="board"] header { border-color: #ffffff12; }
+  body[data-view="board"] :is(header select:not(#repo), .pair, #forget) { background: #ffffff0d; border-color: #ffffff14; }
+  #items { grid-column: 1 / -1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 8px 0 0; }
+  #board-alert { margin: 6px 20px 0; padding: 11px 16px; border: 1px solid #ffb14e66; border-radius: 12px; background: #ffb14e1c; color: #ffe0b0; }
+  #board-alert a { color: #ffd08a; white-space: nowrap; }
   .running { --c: #7d8cff; } .queued { --c: #58a6ff; } .failed { --c: #ff5c6c; } .blocked { --c: #ffb14e; } .waiting { --c: #59617c; } .done { --c: #3ddba0; } .cancelled, .skipped, .idle { --c: #454c63; }
   #tones { display: flex; gap: 4px; }
   #tones button { border-color: transparent; background: none; color: var(--muted); padding: 5px 10px; }
   #tones button::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--c); }
   #tones button:hover { background: var(--card); }
   #tones button[aria-pressed="true"] { background: #343b54; color: var(--text); }
-  #flow { flex: none; display: flex; gap: 12px; overflow-x: auto; margin: -12px 0 -8px; padding: 14px 20px; }
-  #flow li { flex: 1 0 100px; min-width: max-content; position: relative; }
-  #flow .next::before { content: ""; position: absolute; left: -12px; top: 50%; width: 12px; height: 2px; background: #3a425c; }
-  #flow button { width: 100%; height: 100%; display: grid; gap: 1px; padding: 10px 12px 11px; border-radius: 12px; text-align: left; }
-  #flow button:disabled { background: none; opacity: 1; color: #717995; }
-  #flow .hot { border-color: color-mix(in srgb, var(--c) 60%, var(--line)); }
-  #flow .hot.running, #flow .hot.queued { border-color: var(--c); background: linear-gradient(135deg, color-mix(in srgb, var(--c) 30%, var(--card)), var(--card)); box-shadow: 0 0 14px color-mix(in srgb, var(--c) 45%, transparent); }
-  #flow .hot.running:hover, #flow .hot.queued:hover { background: color-mix(in srgb, var(--c) 30%, var(--card)); }
-  #flow b { font-size: 20px; line-height: 1.2; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-  #flow span { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #flow span:not(.bar) { max-width: 16ch; }
+  #orbit { flex: none; overflow: auto hidden; padding: 0 20px; }
+  #orbit > div { position: relative; min-width: max-content; }
+  #sky { position: absolute; left: 0; top: 0; }
+  #flow { position: relative; display: flex; height: 164px; }
+  #flow li { flex: 1 0 112px; }
+  #flow button { position: relative; width: 100%; height: 100%; padding: 0; border: 0; border-radius: 18px; background: none; }
+  #flow button:hover:not(:disabled) { background: radial-gradient(closest-side, #ffffff0f, transparent); }
+  #flow button:disabled { opacity: 1; color: #78819f; }
+  #flow :focus-visible { outline-offset: -3px; }
+  #flow.near button { cursor: pointer; }
+  #flow b { position: absolute; left: 0; right: 0; top: 47px; font: 300 21px/30px "Segoe UI Variable Display", system-ui, sans-serif; font-variant-numeric: tabular-nums; text-align: center; }
+  #flow span { position: absolute; left: 4px; right: 4px; bottom: 9px; color: #aab2cc; font-size: 13px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #flow .hot span { color: color-mix(in srgb, var(--c) 45%, #fff); font-weight: 600; }
   #flow button:disabled span { color: inherit; }
-  #flow .bar { display: flex; gap: 2px; height: 4px; margin-top: 7px; border-radius: 2px; background: #252a39; overflow: hidden; }
-  .bar i { min-width: 3px; background: var(--c); }
   #board-note { padding: 0 20px 10px; font-size: 12.5px; }
   #columns { flex: 1; min-height: 0; display: flex; align-items: flex-start; gap: 14px; overflow-x: auto; padding: 0 20px 8px; scroll-padding: 0 20px; }
-  #columns section { flex: 1 0 288px; max-width: 620px; max-height: 100%; display: flex; flex-direction: column; border: 1px solid #1f2433; border-radius: 16px; background: #131620; }
+  #columns section { flex: 1 0 296px; max-width: 620px; max-height: 100%; display: flex; flex-direction: column; }
   #columns p { margin: 0; color: var(--muted); }
-  #columns h2 { display: flex; align-items: center; gap: 8px; padding: 13px 16px 5px; font-size: 14.5px; }
-  #columns h2 span { margin-left: auto; padding: 1px 9px; border-radius: 99px; background: var(--raised); font-size: 12px; font-weight: 500; color: #b4bace; font-variant-numeric: tabular-nums; }
-  #columns .you { border-color: #6b5230; }
+  #columns h2 { position: relative; display: flex; align-items: center; gap: 9px; margin: 0 6px; padding: 10px 2px 11px; font-size: 16px; letter-spacing: -.01em; }
+  #columns h2::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; border-radius: 2px; background: linear-gradient(90deg, var(--glow), transparent 85%); box-shadow: 0 0 16px var(--glow); }
+  #columns .name { min-width: 0; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+  #columns .count { margin-left: auto; font: 300 22px/1 "Segoe UI Variable Display", system-ui, sans-serif; color: #b9c0d8; font-variant-numeric: tabular-nums; }
   #columns .you h2 { color: #ffc77d; }
-  #columns .you h2 span { background: #46361f; color: #ffd9a3; }
-  #columns ul { min-height: 0; overflow-y: auto; display: grid; gap: 8px; padding: 8px 12px 12px; scroll-padding: 8px 0; scrollbar-color: transparent transparent; }
+  #columns ul { min-height: 0; overflow-y: auto; display: grid; gap: 10px; padding: 14px 6px; scroll-padding: 14px 0; scrollbar-color: transparent transparent; }
   #columns section:hover ul, #columns ul:focus-within { scrollbar-color: #363c50 transparent; }
   #columns li { min-width: 0; }
-  #columns li a { display: grid; gap: 7px; padding: 11px 13px 12px; border: 1px solid #272d3e; border-radius: 12px; background: #1a1e2a; color: inherit; text-decoration: none; transition: background .15s, border-color .15s; }
-  #columns li a:hover { background: #212637; border-color: #465070; }
-  #columns .done a { background: none; border-color: #212636; }
-  #columns .urgent a, #columns .failed a { border-color: color-mix(in srgb, var(--c) 50%, var(--line)); }
-  #columns .urgent a:hover, #columns .failed a:hover { border-color: var(--c); }
-  #columns .running a, #columns .queued a { border-color: var(--c); background: linear-gradient(135deg, color-mix(in srgb, var(--c) 28%, var(--card)), var(--card) 85%); box-shadow: 0 0 14px color-mix(in srgb, var(--c) 40%, transparent); }
-  #columns .running a:hover, #columns .queued a:hover { background: color-mix(in srgb, var(--c) 28%, var(--card)); }
-  .top { display: flex; align-items: center; gap: 7px; min-height: 20px; }
-  .top b { font-weight: 500; font-size: 12.5px; color: #a4abc2; overflow-wrap: anywhere; }
-  .tone { margin-left: auto; padding: 1px 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: color-mix(in srgb, var(--c) 20%, transparent); color: color-mix(in srgb, var(--c) 45%, #fff); }
+  .card { --x: -400px; --y: -400px; position: relative; display: grid; gap: 8px; padding: 12px 14px 13px; border-radius: 16px; background: radial-gradient(240px circle at var(--x) var(--y), #7d8cff1f, transparent), linear-gradient(160deg, #ffffff12, #ffffff07); }
+  .card.failed, .card.blocked { background: radial-gradient(240px circle at var(--x) var(--y), color-mix(in srgb, var(--c) 14%, transparent), transparent), linear-gradient(160deg, color-mix(in srgb, var(--c) 17%, transparent), #ffffff07 60%); }
+  .card.running, .card.queued { background: linear-gradient(160deg, color-mix(in srgb, var(--c) 34%, transparent), color-mix(in srgb, var(--c) 8%, transparent)); box-shadow: 0 0 26px color-mix(in srgb, var(--c) 26%, transparent); }
+  /* The edge: it lights up around the pointer, and a light runs around a card that is being worked on. */
+  .card::before { content: ""; position: absolute; inset: 0; padding: 1px; border-radius: inherit; pointer-events: none; background: radial-gradient(200px circle at var(--x) var(--y), #aeb8ff, transparent), #ffffff17; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+  .card.failed::before, .card.blocked::before { background: radial-gradient(200px circle at var(--x) var(--y), var(--c), transparent), color-mix(in srgb, var(--c) 42%, transparent); }
+  .card.queued::before { background: color-mix(in srgb, var(--c) 75%, transparent); }
+  .card.running::before { padding: 1.5px; background: conic-gradient(from var(--turn), color-mix(in srgb, var(--c) 45%, transparent) 55%, var(--c) 80%, #fff 97%, color-mix(in srgb, var(--c) 45%, transparent)); animation: edge 3.2s linear infinite; }
+  @keyframes edge { to { --turn: 360deg; } }
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 7px; min-height: 24px; }
+  .card a { text-decoration: none; transition: color .15s, background .15s; }
+  .card a:hover { color: #fff; }
+  .id { color: #d3d8ea; font-weight: 600; font-size: 13px; padding: 2px 0; overflow-wrap: anywhere; }
+  a.id:hover, a.title:hover, a.name:hover { text-decoration: underline !important; text-underline-offset: 3px; }
+  .ref, .run { padding: 2px 9px; border-radius: 99px; background: #ffffff12; color: #dfe4f4; font-size: 12px; overflow-wrap: anywhere; }
+  a.ref:hover, a.run:hover { background: #ffffff2b; }
+  .tone { margin-left: auto; padding: 2px 10px; border-radius: 99px; font-size: 12px; font-weight: 600; background: color-mix(in srgb, var(--c) 24%, transparent); color: color-mix(in srgb, var(--c) 18%, #fff); }
+  a.tone:hover { background: color-mix(in srgb, var(--c) 50%, transparent); }
   .mark { flex: none; width: 16px; height: 16px; fill: none; stroke: var(--c); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
   .mark.running { --c: #b3bcff; } .mark.waiting { --c: #8c95b3; } .mark.cancelled, .mark.skipped, .mark.idle { --c: #737c98; }
   .mark .ring { fill: color-mix(in srgb, var(--c) 18%, transparent); }
   .mark.running .ring { stroke-opacity: .3; }
   .mark.running { animation: turn 1.2s linear infinite; }
   @keyframes turn { to { transform: rotate(1turn); } }
-  .title { color: #dfe3ee; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .done .title { color: #b4bace; }
+  .title { font-size: 14px; color: #e4e7f2; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .done .title { color: #bcc2d6; }
   .urgent .title { color: var(--text); font-weight: 500; -webkit-line-clamp: 3; }
-  .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
-  .way { display: flex; align-items: center; }
+  .foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 9px; }
+  .way { display: flex; align-items: center; margin-left: auto; }
   .way i { width: 7px; height: 7px; border-radius: 50%; background: #3a425a; }
   .way .past { background: #8791b0; }
   .way s { width: 11px; height: 2px; background: #2d3346; }
   .way .past + s { background: #66708f; }
-  .when { color: var(--muted); font-size: 12px; }
-  .running .when, .queued .when, .running .top b, .queued .top b, #flow .hot.running span, #flow .hot.queued span { color: #c3c9de; }
-  .more { width: 100%; background: none; color: #b4bace; }
+  .when { color: #b3bad0; font-size: 12px; }
+  .running .when, .queued .when { color: #e2e6f4; }
+  .more { width: 100%; border-color: #ffffff1c; border-radius: 12px; background: none; color: #b4bace; }
 
   #signin { position: fixed; inset: 0; z-index: 1; overflow: auto; display: grid; grid-template-columns: minmax(0, 420px); place-content: center; padding: 20px; background: var(--bg); }
   #signin > div, dialog { display: grid; gap: 16px; }
@@ -168,11 +188,13 @@
     #items { height: calc(100dvh - 150px); min-height: 420px; }
     #board-note { padding: 0 14px; }
     #columns { padding: 0 14px; scroll-padding: 0 14px; gap: 14px; }
-    #flow { padding: 14px; }
+    #orbit { padding: 0 8px; }
+    #board-alert { margin: 0 14px; }
+    #columns section { flex-basis: min(84vw, 330px); }
     #tones { flex-wrap: wrap; margin-left: -10px; }
     #now { height: auto; min-height: 120px; }
   }
-  @media (pointer: fine) and (min-width: 901px) { #columns ul { scrollbar-gutter: stable; padding-right: 4px; } }
+  @media (pointer: fine) and (min-width: 901px) { #columns ul { scrollbar-gutter: stable; padding-right: 2px; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
 </head>
@@ -183,7 +205,7 @@
     <button id="v-runs" aria-pressed="true">Pipeline</button><button id="v-board" aria-pressed="false">Board</button>
   </div>
   <div class="pair runs" role="group" aria-label="Time">
-    <button id="live" aria-pressed="false">Live</button><button id="replay" aria-pressed="true">Replay</button>
+    <button id="live" aria-pressed="true">Live</button><button id="replay" aria-pressed="false">Replay</button>
   </div>
   <label class="board">Column by <select id="by"></select></label>
   <label id="hours-label">Last <select id="hours"><option value="3">3 hours</option><option value="12">12 hours</option><option value="24" selected>24 hours</option><option value="72">3 days</option></select></label>
@@ -210,7 +232,8 @@
   <span id="clock"></span>
 </footer>
 <main id="items" class="board">
-  <ul id="flow" aria-label="How many items are in each column"></ul>
+  <p id="board-alert" role="status" hidden><span id="alert-text"></span> <a href="https://github.com/settings/personal-access-tokens" target="_blank" rel="noreferrer">Open your tokens on GitHub</a></p>
+  <div id="orbit"><div><canvas id="sky" aria-hidden="true"></canvas><ul id="flow" aria-label="How many items are in each column"></ul></div></div>
   <div id="columns"></div>
   <span id="board-note"></span>
 </main>
