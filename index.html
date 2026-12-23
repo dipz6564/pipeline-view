@@ -89,8 +89,10 @@
   #flow button:disabled { background: none; opacity: 1; color: #717995; }
   #flow .hot { border-color: color-mix(in srgb, var(--c) 60%, var(--line)); }
   #flow .hot.running, #flow .hot.queued { border-color: var(--c); background: linear-gradient(135deg, color-mix(in srgb, var(--c) 30%, var(--card)), var(--card)); box-shadow: 0 0 14px color-mix(in srgb, var(--c) 45%, transparent); }
+  #flow .hot.running:hover, #flow .hot.queued:hover { background: color-mix(in srgb, var(--c) 30%, var(--card)); }
   #flow b { font-size: 20px; line-height: 1.2; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
   #flow span { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #flow span:not(.bar) { max-width: 16ch; }
   #flow button:disabled span { color: inherit; }
   #flow .bar { display: flex; gap: 2px; height: 4px; margin-top: 7px; border-radius: 2px; background: #252a39; overflow: hidden; }
   .bar i { min-width: 3px; background: var(--c); }
@@ -103,7 +105,7 @@
   #columns .you { border-color: #6b5230; }
   #columns .you h2 { color: #ffc77d; }
   #columns .you h2 span { background: #46361f; color: #ffd9a3; }
-  #columns ul { min-height: 0; overflow-y: auto; display: grid; gap: 8px; padding: 8px 12px 12px; scrollbar-color: transparent transparent; }
+  #columns ul { min-height: 0; overflow-y: auto; display: grid; gap: 8px; padding: 8px 12px 12px; scroll-padding: 8px 0; scrollbar-color: transparent transparent; }
   #columns section:hover ul, #columns ul:focus-within { scrollbar-color: #363c50 transparent; }
   #columns li { min-width: 0; }
   #columns li a { display: grid; gap: 7px; padding: 11px 13px 12px; border: 1px solid #272d3e; border-radius: 12px; background: #1a1e2a; color: inherit; text-decoration: none; transition: background .15s, border-color .15s; }
@@ -120,7 +122,7 @@
   .mark.running { --c: #b3bcff; } .mark.waiting { --c: #8c95b3; } .mark.cancelled, .mark.skipped, .mark.idle { --c: #737c98; }
   .mark .ring { fill: color-mix(in srgb, var(--c) 18%, transparent); }
   .mark.running .ring { stroke-opacity: .3; }
-  .mark.running .sign { transform-origin: 12px 12px; animation: turn 1.2s linear infinite; }
+  .mark.running { animation: turn 1.2s linear infinite; }
   @keyframes turn { to { transform: rotate(1turn); } }
   .title { color: #dfe3ee; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .done .title { color: #b4bace; }
