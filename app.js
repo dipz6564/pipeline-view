@@ -3,19 +3,20 @@ import { groupings, boardColumns } from './board.js';
 import { createStore, github } from './store.js';
 
 const $ = (id) => document.getElementById(id);
-const ROWS = 10;
+const ROWS = 8;
 const LIVE_DELAY = 60_000; // GitHub is asked every 45 s, so live shows a moment that is already known
-const SLIDE = 700; // ms for a new bead to reach its place on the thread
-const PULSE = 1600; // ms the ring around a failed bead lasts
-const SHOWN = 60; // cards in a board column before "Show all"
-const INK = '#1b2340', MUTED = '#56607a', RED = '#c4161c', GROOVE = '#c3ccd7', RIM = '#a4b0bf', LIT = '#f6f8fb', THREAD = '#7b7468';
+const FLIGHT = 1000; // ms on screen for one light from a stage to what its step uses
+const EVERY = 320; // ms between the lights of a step that is still running
+const GLOW = 1100; // ms a stage stays lit after its step, so quick steps can be seen in a fast replay
+const MAX_LIGHTS = 260;
+const SHOWN = 12; // quiet items in a board column before "Show more"
+const BG = '#0f1118', TEXT = '#eef0f7', MUTED = '#9198ad', FAINT = '#2b3042', CARD = '#171a24', ACCENT = '#7d8cff', RED = '#ff5c6c', GREEN = '#3ddba0';
 const color = Object.fromEntries(KINDS.map((k) => [k.key, k.color]));
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 const EMPTY = { runs: [], lanes: new Map(), steps: [], pipeline: true, stations: STATIONS, control: [] };
 let model = EMPTY;
 let data = null;
-let strings = new Map(); // run -> its steps in order
 let plan = { changes: [], hidden: [] };
 let events = [];
 let from = Date.now() - 86_400_000;
@@ -26,24 +27,34 @@ let mode = 'replay';
 let playing = !calm;
 let started = false;
 let selected = null;
-let born = new Map(); // step id -> when its bead appeared on screen
-let pulses = new Map(); // step id -> when it failed on screen
+let lights = []; // { step, at }: lights on their way
+const lit = new Map(); // stage or tool -> { step, at, bad }: the last step seen there
+const sent = new Map(); // step -> when its last light left
 let store = null;
 let shownRepo = ''; // what this tab shows; another tab may show, and store, a different one
 const stores = new Map(); // repository -> its store, so switching back is instant and asks nothing twice
 let limit = { until: 0, message: '' };
 
-// ---------- layout, in board units ----------
-const W = 1240, H = 800;
-const EDGE = 12, LABEL = 250, ROW_Y = 46, ROW_H = 61, CONTROL_Y = 694, BEAD = 14;
-const stationW = () => (W - EDGE - LABEL) / Math.max(1, model.stations.length);
-const controlW = () => (W - EDGE * 2) / Math.max(1, model.control.length);
+// ---------- layout, in CSS pixels: rows of work on top, what the steps use in the middle, shared work below ----------
+const EDGE = 20, ROW_Y = 42, GAP = 14, TOOL_H = 60, CONTROL_H = 52;
+let L = { w: 0, h: 0, label: 0, row: 60, stage: 0, tool: 0, toolsY: 0, control: 0, controlY: 0, end: 0 };
+function layout(w, h) {
+  const label = Math.min(260, Math.max(180, w * 0.18));
+  const controlY = h - 16 - CONTROL_H;
+  const toolsY = (model.control.length ? controlY - 38 : h - 16) - TOOL_H;
+  const end = toolsY - 46;
+  const across = w - EDGE * 2 + GAP;
+  L = { w, h, label, controlY, toolsY, end, row: (end - ROW_Y) / ROWS, stage: (w - EDGE - label) / Math.max(1, model.stations.length), tool: across / KINDS.length, control: across / Math.max(1, model.control.length) };
+}
+const toolX = (i) => EDGE + i * L.tool;
+const controlX = (i) => EDGE + i * L.control;
 
 // ---------- drawing ----------
 const canvas = $('board');
 const g = canvas.getContext('2d');
-let screen = { scale: 1, dx: 0, dy: 0 };
-const FONT = 'Bahnschrift, "DIN Alternate", "Roboto Condensed", system-ui, sans-serif';
+let hover = -1;
+let ratio = 1;
+const FONT = '"Segoe UI Variable Text", system-ui, sans-serif';
 const fitted = new Map();
 function fit(s, size, bold, width) {
   const key = `${size}|${bold}|${width}|${s}`;
@@ -65,99 +76,65 @@ function text(s, x, y, size, fill, width, bold = false, align = 'left') {
   g.fillText(width ? fit(s, size, bold, width) : s, x, y);
 }
 // Two lines at most, broken between words.
-function lines(s, x, y, size, fill, width) {
-  g.font = `400 ${size}px ${FONT}`;
+function lines(s, x, y, size, fill, width, bold = false) {
+  g.font = `${bold ? 600 : 400} ${size}px ${FONT}`;
   let first = '';
   const words = s.split(' ');
   while (words.length && g.measureText(`${first} ${words[0]}`).width <= width) first = `${first} ${words.shift()}`.trim();
-  if (!first) return text(s, x, y, size, fill, width);
-  text(first, x, y, size, fill);
-  if (words.length) text(words.join(' '), x, y + size + 3, size, fill, width);
+  if (!first) return text(s, x, y, size, fill, width, bold);
+  text(first, x, y, size, fill, 0, bold);
+  if (words.length) text(words.join(' '), x, y + size + 3, size, fill, width, bold);
 }
-
-// A bead is as long as its step took: a few seconds make a seed, half an hour a long tube.
-const beadLength = (seconds) => 5 + 6 * Math.log2(1 + Math.max(0, seconds) / 12);
-let beads = new Map(); // color -> boxes, drawn together at the end of a frame
-let rings = [];
-function thread(run, x, y, width, start, clock) {
-  const steps = (strings.get(run) || []).filter((s) => s.start <= t);
-  const lengths = steps.map((s) => beadLength((Math.min(s.end, t) - s.start) / 1000));
-  const total = lengths.reduce((a, b) => a + b, 0);
-  const squeeze = Math.min(1, width / total);
-  let at = x;
-  steps.forEach((s, i) => {
-    const w = lengths[i] * squeeze;
-    const age = born.has(s.id) ? (clock - born.get(s.id)) / SLIDE : 1;
-    const px = age < 1 ? start + (at - start) * (1 - (1 - age) ** 3) : at;
-    const c = s.failed && s.end <= t ? RED : color[s.kind];
-    if (!beads.has(c)) beads.set(c, []);
-    beads.get(c).push([px, y - BEAD / 2, Math.max(0.8, w - 0.8 * squeeze), BEAD]);
-    if (pulses.has(s.id)) rings.push([px + w / 2, y, (clock - pulses.get(s.id)) / PULSE]);
-    at += w;
-  });
-  return at;
-}
-function drawBeads() {
-  for (const [c, boxes] of beads) {
-    g.beginPath();
-    for (const [x, y, w, h] of boxes) g.roundRect(x, y, w, h, Math.min(w / 2, 4.5));
-    g.fillStyle = c;
-    g.fill();
-    // light on the upper side of the glass, shade on the lower
-    g.beginPath();
-    for (const [x, y, w] of boxes) if (w > 2.5) g.roundRect(x + 1.4, y + 2.4, w - 2.8, 2.6, 1.3);
-    g.fillStyle = '#ffffffa6';
-    g.fill();
-    g.beginPath();
-    for (const [x, y, w, h] of boxes) if (w > 2.5) g.roundRect(x + 1.2, y + h - 3, w - 2.4, 2, 1);
-    g.fillStyle = '#00000038';
-    g.fill();
-    if (c === RED) {
-      // failed beads also carry a cross, for eyes that do not tell the colors apart
-      g.beginPath();
-      for (const [x, y, w, h] of boxes) {
-        const mx = x + w / 2, my = y + h / 2;
-        g.moveTo(mx - 3.5, my - 3.5);
-        g.lineTo(mx + 3.5, my + 3.5);
-        g.moveTo(mx + 3.5, my - 3.5);
-        g.lineTo(mx - 3.5, my + 3.5);
-      }
-      g.strokeStyle = '#ffffff';
-      g.lineWidth = 1.8;
-      g.stroke();
-    }
-  }
-  for (const [x, y, f] of rings) {
-    if (f >= 1) continue;
-    g.beginPath();
-    g.arc(x, y, 8 + f * 26, 0, 7);
-    g.strokeStyle = RED;
-    g.globalAlpha = 1 - f;
-    g.lineWidth = 2.5;
-    g.stroke();
-    g.globalAlpha = 1;
-  }
-}
-function groove(x, y, w, lit) {
+function dot(x, y, r, fill) {
   g.beginPath();
-  g.roundRect(x, y - 11, w, 22, 11);
-  g.fillStyle = lit ? LIT : GROOVE;
+  g.arc(x, y, r, 0, 7);
+  g.fillStyle = fill;
   g.fill();
-  g.strokeStyle = lit ? INK : RIM;
-  g.lineWidth = lit ? 1.3 : 0.8;
+}
+function panelBox(x, y, w, h, tint, strength) {
+  g.beginPath();
+  g.roundRect(x, y, w, h, 12);
+  g.fillStyle = CARD;
+  if (strength) {
+    g.shadowColor = tint;
+    g.shadowBlur = 22 * strength * ratio;
+  }
+  g.fill();
+  g.shadowBlur = 0;
+  if (strength) {
+    const wash = g.createLinearGradient(x, y, x + w, y + h);
+    wash.addColorStop(0, `${tint}55`);
+    wash.addColorStop(1, `${tint}14`);
+    g.fillStyle = wash;
+    g.fill();
+  }
+  g.strokeStyle = strength ? tint : '#262b3b';
+  g.lineWidth = strength ? 1.5 : 1;
   g.stroke();
 }
-function needle(x, y) {
-  g.beginPath();
-  g.moveTo(x + 1, y - 2);
-  g.lineTo(x + 20, y);
-  g.lineTo(x + 1, y + 2);
-  g.closePath();
-  g.fillStyle = INK;
-  g.fill();
+const ICONS = Object.fromEntries(Object.entries({
+  claude: 'M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4',
+  build: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
+  test: 'M4.5 12.5l5 5L19.5 7',
+  git: 'M9.5 5.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M9.5 18.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M19.5 5.5a2.5 2.5 0 1 1-5 0a2.5 2.5 0 1 1 5 0M7 8v8M17 8c0 5-10 3-10 8',
+  files: 'M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  github: 'M4 5h16v11H11l-5 4v-4H4z',
+  runner: 'M4 5h16v6H4zM4 13h16v6H4zM8 8h.01M8 16h.01',
+}).map(([k, d]) => [k, new Path2D(d)]));
+function icon(kind, x, y, size, stroke) {
+  g.save();
+  g.translate(x - size / 2, y - size / 2);
+  g.scale(size / 24, size / 24);
+  g.strokeStyle = stroke;
+  g.lineWidth = 2;
+  g.lineCap = g.lineJoin = 'round';
+  g.stroke(ICONS[kind]);
+  g.restore();
 }
 
 const minutes = (msec) => (msec < 60_000 ? `${Math.max(0, Math.round(msec / 1000))} s` : msec < 5_400_000 ? `${Math.round(msec / 60_000)} min` : `${(msec / 3_600_000).toFixed(1)} h`);
+const who = (r) => (r.lane ? `${r.lane} ${r.stationName}` : r.stationName);
+const place = (r) => `${r.lane || ''}/${r.station}`;
 
 // What a station shows at time t: the run that is working, else the latest one.
 function current(runs) {
@@ -166,95 +143,303 @@ function current(runs) {
   const run = going.find((r) => stateAt(r, t) === 'working') || going.at(-1) || begun.filter((r) => r.conclusion !== 'cancelled').at(-1) || begun.at(-1);
   return { run, state: run ? stateAt(run, t) : 'none', count: begun.length, going: going.length };
 }
-function station(x, y, w, now, start, active, clock) {
-  const { run, state, count, going } = now;
-  if (!run) return;
-  const busy = state === 'working' || state === 'waiting';
-  const said = busy ? (state === 'waiting' ? `waiting ${minutes(t - run.start)}` : minutes(t - run.start)) : state === 'done' ? minutes(run.end - run.start) : state;
-  const more = going > 1 ? `${going} at once` : count > 1 ? `${count} runs` : '';
-  text(said, x + 8, y - 16, 11.5, state === 'failed' ? RED : busy ? INK : MUTED, w - 12, busy || state === 'failed');
-  const room = w - 26 - g.measureText(said).width;
-  if (more && g.measureText(more).width < room) text(more, x + w - 8, y - 16, 11, MUTED, 0, false, 'right');
-  const end = thread(run, x + 8, y, w - (state === 'working' ? 36 : 16), start, clock);
-  if (state === 'working') needle(end, y);
-  const step = active.filter((s) => s.run === run).at(-1);
-  if (step) text(step.name, x + 8, y + 23, 11.5, INK, w - 14);
+// How brightly a place shines, and for which step: fully while a step runs there, then fading.
+function shine(key, clock, step) {
+  const last = lit.get(key);
+  const f = last ? 1 - (clock - last.at) / GLOW : 0;
+  if (step && !(last?.bad && f > 0)) return { step, tint: color[step.kind], f: 1 };
+  return f > 0 ? { step: last.step, tint: last.bad ? RED : color[last.step.kind], f, bad: last.bad } : null;
+}
+
+// The way from a stage to the tool its step uses, as points close together.
+function wayOf(run, kind, rows) {
+  const tx = toolX(KINDS.findIndex((k) => k.key === kind)) + (L.tool - GAP) / 2;
+  const points = [];
+  const curve = (x0, y0, x1, y1) => {
+    const mid = (y0 + y1) / 2;
+    for (let i = 0; i <= 24; i++) {
+      const f = i / 24, e = 1 - f;
+      points.push([e ** 3 * x0 + 3 * e * e * f * x0 + 3 * e * f * f * x1 + f ** 3 * x1, e ** 3 * y0 + 3 * e * e * f * mid + 3 * e * f * f * mid + f ** 3 * y1]);
+    }
+  };
+  if (run.lane) {
+    const row = rows.indexOf(run.lane);
+    if (row < 0) return null;
+    const x = L.label + (model.stations.findIndex((s) => s.key === run.station) + 1) * L.stage - GAP;
+    const y = ROW_Y + (row + 0.5) * L.row, gx = x + GAP / 2;
+    points.push([x, y], [gx - 2, y + 1.5], [gx, y + 7]);
+    curve(gx, L.end, tx, L.toolsY);
+  } else {
+    curve(controlX(model.control.findIndex((s) => s.key === run.station)) + (L.control - GAP) / 2, L.controlY, tx, L.toolsY + TOOL_H);
+  }
+  let total = 0;
+  const far = points.map((p, i) => (total += i ? Math.hypot(p[0] - points[i - 1][0], p[1] - points[i - 1][1]) : 0));
+  const at = (d) => {
+    if (d <= 0) return points[0];
+    const i = far.findIndex((x) => x >= d);
+    if (i < 1) return points.at(-1);
+    const f = (d - far[i - 1]) / (far[i] - far[i - 1] || 1);
+    return [points[i - 1][0] + (points[i][0] - points[i - 1][0]) * f, points[i - 1][1] + (points[i][1] - points[i - 1][1]) * f];
+  };
+  return { points, total, at };
+}
+const sprites = {};
+function sprite(tint) {
+  if (sprites[tint]) return sprites[tint];
+  const s = document.createElement('canvas');
+  s.width = s.height = 64;
+  const c = s.getContext('2d');
+  const fade = c.createRadialGradient(32, 32, 0, 32, 32, 32);
+  fade.addColorStop(0, '#ffffff');
+  fade.addColorStop(0.2, tint);
+  fade.addColorStop(0.45, `${tint}44`);
+  fade.addColorStop(1, `${tint}00`);
+  c.fillStyle = fade;
+  c.fillRect(0, 0, 64, 64);
+  return (sprites[tint] = s);
+}
+function drawFlow(active, rows, clock) {
+  g.lineCap = g.lineJoin = 'round';
+  for (const s of active) {
+    const way = wayOf(s.run, s.kind, rows);
+    if (!way) continue;
+    g.beginPath();
+    way.points.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+    g.strokeStyle = `${color[s.kind]}66`;
+    g.lineWidth = 1.5;
+    g.stroke();
+    if (!calm && clock - (sent.get(s) ?? -Infinity) > EVERY) {
+      sent.set(s, clock);
+      if (lights.length < MAX_LIGHTS) lights.push({ step: s, at: clock });
+    }
+  }
+  lights = lights.filter((l) => clock - l.at < FLIGHT);
+  for (const l of lights) {
+    const way = wayOf(l.step.run, l.step.kind, rows);
+    if (!way) continue;
+    const f = Math.max(0, (clock - l.at) / FLIGHT);
+    const head = way.total * f * (2 - f);
+    const tint = color[l.step.kind];
+    g.strokeStyle = tint;
+    g.lineWidth = 3;
+    for (let i = 0; i < 8; i++) {
+      const a = way.at(head - i * 7), b = way.at(head - (i + 1) * 7);
+      g.globalAlpha = 0.75 * (1 - i / 8) ** 2;
+      g.beginPath();
+      g.moveTo(...a);
+      g.lineTo(...b);
+      g.stroke();
+    }
+    g.globalAlpha = 1;
+    const [x, y] = way.at(head);
+    g.drawImage(sprite(tint), x - 13, y - 13, 26, 26);
+  }
+}
+
+// A stage that is working: a lit box with the step's name and its time.
+function working(x, y, w, h, shown, now) {
+  cover(x, y, w, h);
+  g.globalAlpha = Math.min(1, shown.f * 2);
+  panelBox(x, y, w, h, shown.tint, shown.f);
+  const time = shown.bad ? 'failed' : `${minutes(Math.min(t, now.run.end) - now.run.start)}${now.going > 1 ? `, ${now.going} at once` : ''}`;
+  if (h >= 48) {
+    lines(shown.step ? shown.step.name : 'Working', x + 10, y + 16, 11.5, TEXT, w - 18, true);
+    text(time, x + 10, y + h - 7, 11, shown.tint, w - 18);
+  } else {
+    text(shown.step ? shown.step.name : 'Working', x + 10, y + h / 2 - 3, 11.5, TEXT, w - 18, true);
+    text(time, x + 10, y + h / 2 + 11, 11, shown.tint, w - 18);
+  }
+  g.globalAlpha = 1;
+}
+// Covers the line behind a box or a label.
+let behind = BG; // the color of the row being drawn
+function cover(x, y, w, h) {
+  g.fillStyle = behind;
+  g.fillRect(x, y, w, h);
+}
+// A stage that has finished or waits: a mark on the line, quiet on purpose.
+const MARK = { done: GREEN, failed: RED, cancelled: '#6d7694', waiting: '#ffc77d' };
+function stop(x, y, w, now) {
+  const { run, state, count } = now;
+  const tint = MARK[state] || ACCENT;
+  dot(x + 9, y, 12, behind);
+  g.beginPath();
+  g.arc(x + 9, y, 8.5, 0, 7);
+  g.fillStyle = `${tint}22`;
+  g.fill();
+  g.strokeStyle = tint;
+  g.lineWidth = 1.5;
+  if (state === 'waiting') g.setLineDash([3, 3]);
+  g.stroke();
+  g.setLineDash([]);
+  g.beginPath();
+  if (state === 'done') { g.moveTo(x + 5.5, y + 0.5); g.lineTo(x + 8, y + 3); g.lineTo(x + 12.5, y - 2.5); }
+  if (state === 'failed') { g.moveTo(x + 6, y - 3); g.lineTo(x + 12, y + 3); g.moveTo(x + 12, y - 3); g.lineTo(x + 6, y + 3); }
+  if (state === 'cancelled') { g.moveTo(x + 5.5, y); g.lineTo(x + 12.5, y); }
+  g.stroke();
+  const said = state === 'waiting' ? `waits ${minutes(t - run.start)}` : state === 'failed' ? 'failed' : state === 'cancelled' ? 'cancelled' : minutes(run.end - run.start);
+  g.font = `400 12px ${FONT}`;
+  const wide = g.measureText(said).width;
+  const times = count > 1 && wide + 52 < w ? `×${count}` : '';
+  cover(x + 21, y - 9, wide + (times ? 30 : 8), 18);
+  text(said, x + 24, y + 4, 12, state === 'failed' ? '#ff9aa4' : state === 'done' ? '#c3c8d8' : MUTED);
+  if (times) text(times, x + 30 + wide, y + 4, 11, '#767e96');
 }
 
 function draw(clock) {
-  const dpr = devicePixelRatio || 1;
+  ratio = devicePixelRatio || 1;
   const { clientWidth: cw, clientHeight: ch } = canvas;
-  if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
-    canvas.width = Math.round(cw * dpr);
-    canvas.height = Math.round(ch * dpr);
+  if (canvas.width !== Math.round(cw * ratio) || canvas.height !== Math.round(ch * ratio)) {
+    canvas.width = Math.round(cw * ratio);
+    canvas.height = Math.round(ch * ratio);
   }
-  const scale = Math.min(cw / W, ch / H) * dpr;
-  screen = { scale, dx: (canvas.width - W * scale) / 2, dy: (canvas.height - H * scale) / 2 };
-  g.setTransform(1, 0, 0, 1, 0, 0);
-  g.clearRect(0, 0, canvas.width, canvas.height);
-  g.setTransform(scale, 0, 0, scale, screen.dx, screen.dy);
-  beads = new Map();
-  rings = [];
+  layout(cw, ch);
+  g.setTransform(ratio, 0, 0, ratio, 0, 0);
+  g.clearRect(0, 0, cw, ch);
+  const rows = columnsAt(plan, ROWS, t);
   const active = model.steps.filter((s) => s.start <= t && t < s.end);
-  const sw = stationW();
+  for (const s of active) for (const key of [place(s.run), s.kind]) if (!lit.get(key)?.bad) lit.set(key, { step: s, at: clock });
+  const w = L.stage - GAP;
+  const h = Math.min(56, L.row - 8);
 
-  model.stations.forEach((s, i) => text(s.name, LABEL + i * sw + 6, 26, 15, INK, sw - 10, true));
+  model.stations.forEach((s, i) => text(s.name, L.label + i * L.stage + 1, 26, 13, active.some((a) => a.run.lane && a.run.station === s.key) ? TEXT : MUTED, w, true));
   const hidden = plan.hidden.filter((r) => r.start <= t && t < r.end).length;
-  if (hidden) text(`${hidden} more running than fit here`, EDGE, 26, 12.5, RED);
+  if (hidden) text(`+${hidden} more running`, EDGE, 26, 12.5, '#ffc77d', L.label - 40);
 
-  columnsAt(plan, ROWS, t).forEach((key, row) => {
-    const top = ROW_Y + row * ROW_H;
-    const y = top + 32;
+  rows.forEach((key, row) => {
+    const top = ROW_Y + row * L.row;
+    const y = top + L.row / 2;
     const lane = key && model.lanes.get(key);
-    if (lane && key === selected) {
-      g.beginPath();
-      g.roundRect(4, top + 2, W - 8, ROW_H - 3, 10);
-      g.fillStyle = '#ffffff8c';
-      g.fill();
-    }
-    const cells = model.stations.map((s) => (lane ? current(lane.runs.filter((r) => r.station === s.key)) : { state: 'none' }));
-    cells.forEach((c, i) => groove(LABEL + i * sw + 2, y, sw - 6, c.state === 'working' || c.state === 'waiting'));
     if (!lane) return;
-    const reached = cells.findLastIndex((c) => c.run);
-    if (reached >= 0) {
+    behind = key === selected ? '#212329' : row === hover ? '#171920' : BG;
+    if (behind !== BG) {
       g.beginPath();
-      g.moveTo(LABEL - 14, y);
-      g.lineTo(LABEL + reached * sw + 10, y);
-      g.strokeStyle = THREAD;
-      g.lineWidth = 1.6;
-      g.stroke();
-      g.beginPath();
-      g.arc(LABEL - 15, y, 3, 0, 7);
-      g.fillStyle = THREAD;
+      g.roundRect(8, top + 1, L.w - 16, L.row - 2, 14);
+      g.fillStyle = behind;
       g.fill();
     }
-    text(lane.key, EDGE, top + 19, 16, INK, LABEL - 40, true);
-    lines(lane.title || (lane.key.startsWith('#') ? 'No pull request yet' : ''), EDGE, top + 35, 12, MUTED, LABEL - 40);
-    cells.forEach((c, i) => station(LABEL + i * sw + 2, y, sw - 6, c, LABEL - 15, active, clock));
+    const cells = model.stations.map((s) => current(lane.runs.filter((r) => r.station === s.key)));
+    const reached = cells.findLastIndex((c) => c.run);
+    const busy = cells.some((c) => c.state === 'working');
+    g.beginPath();
+    g.moveTo(L.label + 9, y);
+    g.lineTo(L.label + Math.max(0, reached) * L.stage + 9, y);
+    g.strokeStyle = '#363d54';
+    g.lineWidth = 2;
+    g.stroke();
+    const title = lane.title || (lane.key.startsWith('#') ? 'No pull request yet' : '');
+    text(lane.key, EDGE, y - (L.row >= 52 ? 11 : 3), 14, busy ? '#ffffff' : '#b9bfd0', L.label - 44, true);
+    if (L.row >= 52) lines(title, EDGE, y + 6, 12, busy ? '#b9bfd0' : '#9aa2b8', L.label - 44);
+    else text(title, EDGE, y + 13, 12, busy ? '#b9bfd0' : '#9aa2b8', L.label - 44);
+    cells.forEach((c, i) => {
+      const x = L.label + i * L.stage;
+      if (!c.run) return dot(x + 9, y, 3, i < reached ? '#4a5270' : FAINT);
+      const step = c.state === 'working' && active.filter((s) => s.run === c.run).at(-1);
+      const shown = shine(`${lane.key}/${model.stations[i].key}`, clock, step) || (c.state === 'working' && { tint: ACCENT, f: 1 });
+      if (shown) working(x, y - h / 2, w, h, shown, c);
+      else stop(x, y, w, c);
+    });
   });
 
-  const kw = controlW();
-  if (model.control.length) text('Runs that belong to no single issue or pull request', EDGE, CONTROL_Y, 12.5, MUTED);
   model.control.forEach((s, i) => {
-    const x = EDGE + i * kw;
+    const x = controlX(i), wide = L.control - GAP, y = L.controlY;
     const now = current(model.runs.filter((r) => !r.lane && r.station === s.key));
-    text(s.name, x + 6, CONTROL_Y + 24, 14, INK, kw - 16, true);
-    groove(x, CONTROL_Y + 62, kw - 10, now.state === 'working' || now.state === 'waiting');
-    station(x, CONTROL_Y + 62, kw - 10, now, x, active, clock);
+    const step = now.state === 'working' && active.filter((a) => a.run === now.run).at(-1);
+    const shown = shine(`/${s.key}`, clock, step) || (now.state === 'working' && { tint: ACCENT, f: 1 });
+    panelBox(x, y, wide, CONTROL_H, shown ? shown.tint : FAINT, shown ? shown.f : 0);
+    text(s.name, x + 12, y + 21, 12.5, shown ? TEXT : now.run ? '#b9bfd0' : '#8a92a8', wide - (now.count > 1 ? 50 : 24), true);
+    if (now.count > 1) text(`×${now.count}`, x + wide - 12, y + 21, 11, MUTED, 0, false, 'right');
+    const said = !now.run ? 'not run yet' : shown ? (shown.step ? shown.step.name : 'Working') : now.state === 'done' ? `done in ${minutes(now.run.end - now.run.start)}` : now.state === 'waiting' ? `waits ${minutes(t - now.run.start)}` : now.state;
+    text(said, x + 12, y + 39, 11.5, shown ? shown.tint : now.state === 'failed' ? '#ff9aa4' : now.run ? MUTED : '#8a92a8', wide - 24);
   });
-  drawBeads();
+
+  drawFlow(active, rows, clock);
+
+  KINDS.forEach((k, i) => {
+    const x = toolX(i), y = L.toolsY, wide = L.tool - GAP;
+    const users = active.filter((s) => s.kind === k.key);
+    const shown = shine(k.key, clock, users.at(-1));
+    panelBox(x, y, wide, TOOL_H, shown ? shown.tint : FAINT, shown ? shown.f : 0);
+    dot(x + 28, y + TOOL_H / 2, 17, shown ? `${k.color}40` : '#ffffff0a');
+    icon(k.key, x + 28, y + TOOL_H / 2, 18, shown ? '#ffffff' : k.color);
+    const room = wide - 64;
+    text(k.name, x + 54, y + 25, 13, shown ? '#ffffff' : '#c3c8d8', room, true);
+    const names = [...new Set((users.length ? users : shown ? [shown.step] : []).map((s) => who(s.run)))];
+    const { done, bad } = totals[k.key] || { done: 0, bad: 0 };
+    if (names.length) text(names.length > 1 ? `${names.length} at once` : names[0], x + 54, y + 43, 11.5, shown.tint, room);
+    else {
+      text(`${done} done`, x + 54, y + 43, 11.5, MUTED, room);
+      if (bad) text(`${bad} failed`, x + 60 + g.measureText(`${done} done`).width, y + 43, 11.5, '#ff9aa4');
+    }
+  });
+}
+
+// How many runs were going over the whole time, behind the slider. Red marks a failed run.
+const density = $('density');
+let bars = [];
+function measure() {
+  const n = 180, size = (to - from) / n;
+  bars = Array.from({ length: n }, () => ({ count: 0, bad: false }));
+  for (const r of model.runs) {
+    const last = Math.min(n - 1, Math.floor((Math.min(r.end, to) - from) / size));
+    for (let i = Math.max(0, Math.floor((r.start - from) / size)); i <= last; i++) bars[i].count += 1;
+    if (last >= 0 && failed(r.conclusion)) bars[last].bad = true;
+  }
+}
+function drawDensity() {
+  const dpr = devicePixelRatio || 1;
+  const w = density.clientWidth, h = density.clientHeight;
+  density.width = Math.round(w * dpr);
+  density.height = Math.round(h * dpr);
+  const d = density.getContext('2d');
+  d.scale(dpr, dpr);
+  const most = Math.max(1, ...bars.map((b) => b.count));
+  const step = w / Math.max(1, bars.length);
+  bars.forEach((b, i) => {
+    const tall = b.count ? 3 + (h - 5) * Math.sqrt(b.count / most) : 2;
+    d.fillStyle = b.bad ? RED : ACCENT;
+    d.globalAlpha = from + ((i + 0.5) / bars.length) * (to - from) <= t ? 1 : 0.32;
+    d.beginPath();
+    d.roundRect(i * step, h - tall, Math.max(1, step - 1.5), tall, 1.5);
+    d.fill();
+  });
 }
 
 // ---------- time ----------
 function mark(before, after, clock) {
-  if (calm) return;
   for (const s of model.steps) {
     if (s.start > after) break;
-    if (s.start > before) born.set(s.id, clock);
-    if (s.failed && s.end > before && s.end <= after) pulses.set(s.id, clock);
+    if (s.start > before) {
+      for (const key of [place(s.run), s.kind]) {
+        const last = lit.get(key);
+        if (!last?.bad || clock - last.at > GLOW) lit.set(key, { step: s, at: clock }); // a failure stays visible
+      }
+      if (!calm && lights.length < MAX_LIGHTS) lights.push({ step: s, at: clock });
+      sent.set(s, clock);
+    }
+    if (s.failed && s.end > before && s.end <= after) for (const key of [place(s.run), s.kind]) lit.set(key, { step: s, at: clock, bad: true });
   }
-  for (const [id, at] of born) if (clock - at > SLIDE) born.delete(id);
-  for (const [id, at] of pulses) if (clock - at > PULSE) pulses.delete(id);
+  for (const [s] of sent) if (s.end < after) sent.delete(s);
+}
+// A refresh builds new steps: point the lights at them, so nothing on its way disappears.
+function keepLights() {
+  const id = (s) => `${s.run.id}/${s.job}/${s.name}/${s.start}`;
+  const steps = new Map(model.steps.map((s) => [id(s), s]));
+  const same = (s) => steps.get(id(s));
+  lights = lights.map((l) => ({ ...l, step: same(l.step) })).filter((l) => l.step);
+  for (const [key, l] of [...lit]) {
+    const step = same(l.step);
+    if (step) lit.set(key, { ...l, step });
+    else lit.delete(key);
+  }
+  const left = [...sent];
+  sent.clear();
+  for (const [s, at] of left) if (same(s)) sent.set(same(s), at);
+}
+function clearLights() {
+  lights = [];
+  lit.clear();
+  sent.clear();
 }
 // Nothing runs at t: go on at the next start, so quiet nights take no time.
 function skipQuiet() {
@@ -286,7 +471,7 @@ function frame(clock) {
   requestAnimationFrame(frame);
 }
 
-// ---------- text beside the threads ----------
+// ---------- text beside the picture ----------
 const hm = (x) => new Date(x).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -295,21 +480,40 @@ const el = (tag, props = {}, ...kids) => {
 };
 const set = (id, v) => { if ($(id).textContent !== String(v)) $(id).textContent = v; };
 let shown = '';
+let totals = {}; // per tool: steps done and failed so far
 function panel() {
   const counts = { working: 0, waiting: 0, done: 0, failed: 0, cancelled: 0, none: 0 };
   for (const r of model.runs) counts[stateAt(r, t)] += 1;
   for (const k of ['working', 'waiting', 'done', 'failed']) set(`s-${k}`, counts[k]);
   set('clock', `${new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${hm(t)}`);
   if (document.activeElement !== $('scrub') || playing || mode === 'live') $('scrub').value = ((t - from) / (to - from)) * 1000;
-  for (const k of KINDS) {
-    let now = 0, done = 0, bad = 0;
-    for (const s of model.steps) {
-      if (s.kind !== k.key || s.start > t) continue;
-      if (t < s.end) now += 1;
-      else if (s.end >= from) s.failed ? (bad += 1) : (done += 1);
-    }
-    set(`k-${k.key}`, `${now ? `${now} now, ` : ''}${done} done${bad ? `, ${bad} failed` : ''}`);
+  drawDensity();
+  totals = Object.fromEntries(KINDS.map((k) => [k.key, { done: 0, bad: 0 }]));
+  for (const s of model.steps) if (s.end <= t && s.end >= from) totals[s.kind][s.failed ? 'bad' : 'done'] += 1;
+
+  const going = model.runs.filter((r) => r.start <= t && t < r.end).map((r) => {
+    const step = model.steps.findLast((s) => s.run === r && s.start <= t && t < s.end);
+    const waits = stateAt(r, t) === 'waiting';
+    return { r, tint: step ? color[step.kind] : waits ? '#ffc77d' : ACCENT, what: step ? step.name : waits ? 'Waiting' : 'Working', time: minutes(t - r.start) };
+  }).sort((a, b) => b.r.start - a.r.start); // one fixed order, so no card jumps while you reach for it
+  // Cards are changed in place, so a link keeps its focus and a click is not lost.
+  const list = $('now'), old = new Map([...list.children].map((li) => [li.dataset.run, li]));
+  const cards = going.map((x) => {
+    const li = old.get(String(x.r.id)) || el('li', {}, el('a', { href: x.r.url, target: '_blank', rel: 'noreferrer' }), el('time'), el('span'));
+    li.dataset.run = x.r.id;
+    li.style.setProperty('--c', x.tint);
+    [who(x.r), x.time, x.what].forEach((said, i) => { if (li.children[i].textContent !== said) li.children[i].textContent = said; });
+    return li;
+  });
+  if (!cards.length) {
+    const li = old.get('none') || el('li', { className: 'none' });
+    li.dataset.run = 'none';
+    const said = model.runs.length ? 'Nothing is running at this moment.' : !data || data.loading || data.error ? 'Waiting for the first runs.' : 'Nothing ran in this time.';
+    if (li.textContent !== said) li.textContent = said;
+    cards.push(li);
   }
+  for (const li of old.values()) if (!cards.includes(li)) li.remove();
+  cards.forEach((li, i) => { if (list.children[i] !== li) list.insertBefore(li, list.children[i] || null); });
 
   let n = events.findIndex((e) => e.at > t);
   if (n < 0) n = events.length;
@@ -318,26 +522,23 @@ function panel() {
   if (stamp === shown) return;
   shown = stamp;
   $('feed').replaceChildren(...events.slice(Math.max(0, n - 40), n).reverse().map((e) => {
-    const bead = el('i', { className: 'bead' });
-    bead.style.background = e.color;
-    return el('li', {}, bead, el('span', {}, el('time', { textContent: hm(e.at) }), ` ${e.text}`));
+    const mark = el('i', { className: 'dot' });
+    mark.style.background = e.color;
+    return el('li', {}, mark, el('span', { textContent: e.text }), el('time', { textContent: hm(e.at) }));
   }));
-  if (!lane) {
-    $('detail').replaceChildren(el('p', { textContent: 'Each thread is one issue or pull request. Each bead is a real step of a GitHub run, and the longer the bead, the longer the step took. Click a thread to list its runs.' }));
-    return;
-  }
+  $('detail').hidden = !lane && !model.lanes.size;
+  if (!lane) return $('detail').replaceChildren(el('p', { textContent: 'Click a row to see its runs.' }));
   $('detail').replaceChildren(
     el('h2', { textContent: lane.key }),
     el('p', { textContent: lane.pr ? `PR ${lane.pr.number}: ${lane.title}` : lane.title || (lane.key.startsWith('#') ? 'No pull request yet' : 'Runs on this branch') }),
-    el('ul', {}, ...lane.runs.filter((r) => r.start <= t).slice(-12).reverse().map((r) => el('li', {}, `${hm(r.start)} `, el('a', { href: r.url, target: '_blank', rel: 'noreferrer', textContent: r.stationName }), ` ${stateAt(r, t)}`))),
+    el('ul', {}, ...lane.runs.filter((r) => r.start <= t).slice(-12).reverse().map((r) => el('li', { className: stateAt(r, t) }, el('i', { className: 'dot' }), el('a', { href: r.url, target: '_blank', rel: 'noreferrer', textContent: r.stationName }), el('span', { textContent: stateAt(r, t) }), el('time', { textContent: hm(r.start) })))),
   );
 }
 function makeEvents() {
-  const who = (r) => (r.lane ? `${r.lane} ${r.stationName}` : r.stationName);
   const out = [];
   for (const r of model.runs) {
-    out.push({ at: r.start, color: '#ffffff', text: `${who(r)}: started` });
-    if (Number.isFinite(r.end)) out.push({ at: r.end, color: failed(r.conclusion) ? RED : INK, text: `${who(r)}: ${{ success: 'done', failure: 'failed' }[r.conclusion] || r.conclusion}` });
+    out.push({ at: r.start, color: '#5a6280', text: `${who(r)}: started` });
+    if (Number.isFinite(r.end)) out.push({ at: r.end, color: failed(r.conclusion) ? RED : r.conclusion === 'success' ? GREEN : '#6d7694', text: `${who(r)}: ${{ success: 'done', failure: 'failed' }[r.conclusion] || r.conclusion}` });
   }
   for (const s of model.steps) {
     if (s.failed) out.push({ at: s.end, color: RED, text: `${who(s.run)}: "${s.name}" failed` });
@@ -352,7 +553,13 @@ const ago = (x) => {
   return m < 1 ? 'just now' : m < 60 ? `${Math.round(m)} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
 };
 const expanded = new Set();
+let only = null; // show just the items in this state
 let drawn = '';
+const URGENT = ['Running', 'Queued', 'Failed', 'Blocked'];
+const TONES = [...URGENT, 'Waiting', 'Done', 'Cancelled', 'Skipped', 'Idle'];
+const WAY = ['Plan', 'Build', 'Review', 'UI review', 'Gate'];
+const wayAt = (stage) => (['Assess', 'Design', 'Ready'].includes(stage) ? 0 : WAY.indexOf(stage));
+const tally = (cards) => TONES.map((tone) => [tone, cards.filter((c) => c.tone === tone).length]).filter(([, n]) => n);
 function drawBoard() {
   if (view !== 'board' || !data) return;
   if (data.loading && !model.runs.length) return; // the runs decide which groupings there are
@@ -366,34 +573,66 @@ function drawBoard() {
   const fromRuns = by === 'Workflow' || by === 'Machine';
   $('hours-label').hidden = !fromRuns;
   set('board-note', !fromRuns && data.itemsError ? data.itemsError : NOTES[by]);
-  const columns = boardColumns(by, data, model).map((c) => {
+  const groups = boardColumns(by, data, model);
+  const counts = tally(groups.flatMap((c) => c.cards));
+  if (only && !counts.some(([tone]) => tone === only)) only = null;
+  const columns = groups.map((c) => {
+    let cards = only ? c.cards.filter((k) => k.tone === only) : c.cards;
+    if (!fromRuns) cards = [...cards].sort((a, b) => (URGENT.indexOf(a.tone) + 1 || 9) - (URGENT.indexOf(b.tone) + 1 || 9));
+    const urgent = fromRuns ? 0 : cards.filter((k) => URGENT.includes(k.tone)).length;
     const all = expanded.has(`${by}/${c.name}`);
-    return { ...c, total: c.cards.length, cards: (all ? c.cards : c.cards.slice(0, SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
+    return { name: c.name, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
-  const stamp = JSON.stringify([by, columns]);
+  const empty = !counts.length && !data.loading && !data.error && (fromRuns || !data.itemsError);
+  const stamp = JSON.stringify([by, only, columns, counts, empty]);
   if (stamp === drawn) return;
   drawn = stamp;
   const box = $('columns');
   const left = box.scrollLeft;
-  const tops = Object.fromEntries([...box.children].map((c) => [c.dataset.name, c.lastChild.scrollTop]));
-  const focus = box.contains(document.activeElement) ? document.activeElement.href : null;
-  box.replaceChildren(...columns.map((c) => {
+  const tops = Object.fromEntries([...box.querySelectorAll('section')].map((c) => [c.dataset.name, c.lastChild.scrollTop]));
+  const active = document.activeElement;
+  const focus = box.contains(active) && active.closest('section') ? [active.closest('section').dataset.name, active.dataset.id, active.href] : null;
+  const linksIn = (name) => [...([...box.children].find((s) => s.dataset.name === name)?.querySelectorAll('a, .more') || [])];
+  const again = $('tones').contains(active) || $('flow').contains(active) ? [active.closest('ul').id, active.dataset.key] : null;
+  const bar = (tones) => el('span', { className: 'bar' }, ...tones.map(([tone, n]) => {
+    const part = el('i', { className: tone.toLowerCase() });
+    part.style.flexGrow = n;
+    return part;
+  }));
+  const button = (key, props, ...kids) => {
+    const b = el('button', { type: 'button', ...props }, ...kids);
+    b.dataset.key = key;
+    return el('li', {}, b);
+  };
+  $('tones').replaceChildren(...counts.map(([tone, n]) => {
+    const li = button(tone, { className: tone.toLowerCase(), title: only === tone ? 'Show everything' : `Show only ${tone.toLowerCase()}`, onclick: () => { only = only === tone ? null : tone; drawBoard(); } }, el('b', { textContent: n }), ` ${tone.toLowerCase()}`);
+    li.firstChild.setAttribute('aria-pressed', only === tone);
+    return li;
+  }));
+  $('flow').replaceChildren(...columns.map((c) => button(c.name, { disabled: !c.total, title: `Go to ${c.name}`, onclick: () => [...box.children].find((s) => s.dataset.name === c.name)?.scrollIntoView({ behavior: calm ? 'auto' : 'smooth', inline: 'start', block: 'nearest' }) },
+    el('b', { textContent: c.total }), el('span', { textContent: c.name }), bar(c.tones))));
+  box.replaceChildren(...columns.filter((c) => c.total).map((c) => {
     const list = el('ul', {}, ...c.cards.map((k) => {
-      const li = el('li', {}, el('i', { className: `bead ${k.tone.toLowerCase()}` }), el('a', { href: k.url, target: '_blank', rel: 'noreferrer' },
-        el('span', { className: 'top' }, el('b', { textContent: k.id }), el('span', { textContent: k.tone === 'Done' || k.tone === 'Waiting' ? '' : k.tone })),
-        el('span', { className: 'title', textContent: k.title }), el('span', { className: 'when', textContent: k.when })));
+      const at = model.pipeline && (by === 'State' || by === 'Status') && k.tone !== 'Done' ? wayAt(k.stage) : -1;
+      const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.map((_, i) => el('i', { className: i < at ? 'past' : i === at ? 'here' : '' })))];
+      const li = el('li', { className: `${k.tone.toLowerCase()}${URGENT.includes(k.tone) && !(fromRuns && k.tone === 'Failed') ? ' urgent' : ''}` }, el('a', { href: k.url, target: '_blank', rel: 'noreferrer' },
+        el('span', { className: 'top' }, el('b', { textContent: k.id }), ...(!URGENT.includes(k.tone) ? [] : [el('span', { className: 'tone', textContent: k.tone })])),
+        el('span', { className: 'title', textContent: k.title }), ...way, el('span', { className: 'when', textContent: k.when })));
+      li.firstChild.dataset.id = k.id;
       return li;
     }));
     if (c.total > c.cards.length) {
-      list.append(el('li', { className: 'more' }, el('button', { type: 'button', textContent: `Show all ${c.total}`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); } })));
+      list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); linksIn(c.name)[c.cards.length]?.focus({ preventScroll: true }); } })));
     }
-    const section = el('section', { className: c.total ? '' : 'empty' }, el('h2', {}, c.name, el('span', { textContent: ` ${c.total}` })), list);
+    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, c.name, el('span', { textContent: c.total })), list);
     section.dataset.name = c.name;
     return section;
   }));
+  if (empty) box.append(el('p', { textContent: fromRuns ? 'No runs in this time. Choose a longer one.' : 'No open issues or pull requests, and none closed in the last 7 days.' }));
   box.scrollLeft = left;
-  for (const c of box.children) c.lastChild.scrollTop = tops[c.dataset.name] || 0;
-  if (focus) [...box.querySelectorAll('a')].find((a) => a.href === focus)?.focus({ preventScroll: true });
+  for (const c of box.querySelectorAll('section')) c.lastChild.scrollTop = tops[c.dataset.name] || 0;
+  if (focus) linksIn(focus[0]).find((a) => a.dataset.id === focus[1] && a.href === focus[2])?.focus({ preventScroll: true });
+  if (again) [...$(again[0]).querySelectorAll('button')].find((b) => b.dataset.key === again[1])?.focus({ preventScroll: true });
 }
 const NOTES = {
   Stage: 'Worked out from labels, pull requests and runs. Closed items stay for 7 days.',
@@ -413,15 +652,12 @@ function load() {
     data = store.read(Number($('hours').value));
     if (data.denied) return signOut(data.error);
     model = buildModel(data);
-    strings = new Map(model.runs.map((r) => [r, []]));
-    for (const s of model.steps) {
-      s.id = `${s.run.id}/${s.run.attempt}/${s.job}/${s.name}/${s.start}`;
-      strings.get(s.run).push(s);
-    }
+    keepLights();
     plan = assignColumns(model, ROWS);
     if (!started || mode === 'live') from = data.from;
     to = data.now;
     events = makeEvents();
+    measure();
     shown = '';
     if (!started && model.runs.length && !data.loading) {
       started = true;
@@ -440,7 +676,7 @@ function setPlaying(on) {
 }
 function setMode(m) {
   mode = m;
-  born.clear();
+  clearLights();
   $('live').setAttribute('aria-pressed', m === 'live');
   $('replay').setAttribute('aria-pressed', m === 'replay');
   $('play').disabled = $('speed').disabled = m === 'live';
@@ -461,23 +697,26 @@ $('by').onchange = () => { keep(KEYS.by, $('by').value); drawBoard(); };
 $('live').onclick = () => { setMode('live'); load(); };
 $('replay').onclick = () => { setMode('replay'); t = from; setPlaying(true); };
 $('play').onclick = () => { if (!playing && t >= to) t = from; setPlaying(!playing); };
-$('hours').onchange = () => { started = false; load(); };
+$('hours').onchange = () => { started = false; clearLights(); load(); };
 $('scrub').oninput = (e) => {
   if (mode === 'live') setMode('replay');
   started = true;
-  born.clear();
+  clearLights();
   t = from + (Number(e.target.value) / 1000) * (to - from);
 };
-canvas.onclick = (e) => {
-  const y = (e.offsetY * (devicePixelRatio || 1) - screen.dy) / screen.scale;
-  const row = Math.floor((y - ROW_Y) / ROW_H);
-  selected = row >= 0 && row < ROWS ? columnsAt(plan, ROWS, t)[row] : null;
+const rowAt = (e) => {
+  const row = Math.floor((e.offsetY - ROW_Y) / L.row);
+  return row >= 0 && row < ROWS ? row : -1;
 };
-$('legend').append(...[...KINDS, { key: '', name: 'Failed step', color: RED }].map((k) => {
-  const bead = el('i', { className: k.key ? 'bead long' : 'bead long failed' });
-  if (k.key) bead.style.background = k.color;
-  return el('li', {}, bead, k.name, el('span', { id: `k-${k.key}` }));
-}));
+canvas.onclick = (e) => {
+  const key = columnsAt(plan, ROWS, t)[rowAt(e)] || null;
+  selected = key === selected ? null : key;
+};
+canvas.onpointermove = (e) => {
+  hover = e.pointerType === 'mouse' ? rowAt(e) : -1;
+  canvas.style.cursor = columnsAt(plan, ROWS, t)[hover] ? 'pointer' : '';
+};
+canvas.onpointerleave = () => { hover = -1; };
 
 // ---------- sign-in and repositories: both stay in this browser ----------
 const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', view: 'pipeline-view.view', by: 'pipeline-view.by' };
@@ -530,16 +769,15 @@ function reset() {
   store = null;
   data = null;
   model = EMPTY;
-  strings = new Map();
   plan = { changes: [], hidden: [] };
   events = [];
-  born.clear();
-  pulses.clear();
+  clearLights();
+  only = null;
   expanded.clear();
   selected = null;
   started = false;
   shown = drawn = '';
-  $('columns').replaceChildren();
+  for (const id of ['columns', 'flow', 'tones']) $(id).replaceChildren();
   set('note', '');
 }
 function open(repo) {

@@ -20,13 +20,13 @@ export const CONTROL = [
   { key: 'other', name: 'Everything else', workflows: [] },
 ];
 export const KINDS = [
-  { key: 'claude', name: 'Claude', color: '#2747d9' },
-  { key: 'build', name: 'Build', color: '#e39400' },
-  { key: 'test', name: 'Checks', color: '#0b8f69' },
-  { key: 'git', name: 'Git', color: '#8b3fc4' },
-  { key: 'files', name: 'Files and handoff', color: '#22a6c9' },
-  { key: 'github', name: 'GitHub', color: '#e2679f' },
-  { key: 'runner', name: 'Runner', color: '#8a95a5' },
+  { key: 'claude', name: 'Claude', color: '#b08cff' },
+  { key: 'build', name: 'Build', color: '#ffb14e' },
+  { key: 'test', name: 'Checks', color: '#3ddba0' },
+  { key: 'git', name: 'Git', color: '#58a6ff' },
+  { key: 'files', name: 'Files', color: '#45d0e6' },
+  { key: 'github', name: 'GitHub', color: '#f58ab8' },
+  { key: 'runner', name: 'Runner', color: '#7f8bb5' },
 ];
 
 const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
