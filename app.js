@@ -75,7 +75,9 @@ function text(s, x, y, size, fill, width, bold = false, align = 'left') {
   g.font = `${bold ? 600 : 400} ${size}px ${FONT}`;
   g.fillStyle = fill;
   g.textAlign = align;
-  g.fillText(width ? fit(s, size, bold, width) : s, x, y);
+  const out = width ? fit(s, size, bold, width) : s;
+  g.fillText(out, x, y);
+  return [x, y, g.measureText(out).width];
 }
 // Two lines at most, broken between words.
 function lines(s, x, y, size, fill, width, bold = false) {
@@ -83,9 +85,10 @@ function lines(s, x, y, size, fill, width, bold = false) {
   let first = '';
   const words = s.split(' ');
   while (words.length && g.measureText(`${first} ${words[0]}`).width <= width) first = `${first} ${words.shift()}`.trim();
-  if (!first) return text(s, x, y, size, fill, width, bold);
-  text(first, x, y, size, fill, 0, bold);
-  if (words.length) text(words.join(' '), x, y + size + 3, size, fill, width, bold);
+  if (!first) return [text(s, x, y, size, fill, width, bold)];
+  const drawnAt = [text(first, x, y, size, fill, 0, bold)];
+  if (words.length) drawnAt.push(text(words.join(' '), x, y + size + 3, size, fill, width, bold));
+  return drawnAt;
 }
 function dot(x, y, r, fill) {
   g.beginPath();
@@ -143,7 +146,10 @@ const pageOf = (lane) => (data ? laneUrl(data.repo, lane) : '');
 
 // ---------- links over the picture: real ones, so they open, copy and take focus like those on the board ----------
 let spots = []; // what the last picture drew that has a page
-const spot = (key, url, label, x, y, w, h) => { if (url) spots.push({ key, url, label, box: [x, y, w, h].map(Math.round) }); };
+// `words` are the pieces of text in the box, as [left, baseline, width]: they are underlined like the board's links.
+const spot = (key, url, label, x, y, w, h, words) => {
+  if (url) spots.push({ key, url, label, box: [x, y, w, h].map(Math.round), lines: words.map(([left, base, wide]) => [left - x, base - y + 3, wide].map(Math.round)) });
+};
 const links = new Map(); // key -> its link, changed in place so that focus and a click are not lost
 function placeLinks() {
   const layer = $('links');
@@ -164,6 +170,15 @@ function placeLinks() {
     if (a.dataset.at !== at) {
       a.dataset.at = at;
       [a.style.left, a.style.top, a.style.width, a.style.height] = s.box.map((v) => `${v}px`);
+    }
+    const under = s.lines.join(';');
+    if (a.dataset.under !== under) {
+      a.dataset.under = under;
+      a.replaceChildren(...s.lines.map(([left, top, wide]) => {
+        const line = document.createElement('i');
+        Object.assign(line.style, { left: `${left}px`, top: `${top}px`, width: `${wide}px` });
+        return line;
+      }));
     }
   }
   for (const [key, a] of links) if (!kept.has(key)) { a.remove(); links.delete(key); }
@@ -279,14 +294,16 @@ function working(x, y, w, h, shown, now) {
   g.globalAlpha = Math.min(1, shown.f * 2);
   panelBox(x, y, w, h, shown.tint, shown.f);
   const time = shown.bad ? 'failed' : `${minutes(Math.min(t, now.run.end) - now.run.start)}${now.going > 1 ? `, ${now.going} at once` : ''}`;
+  let name;
   if (h >= 48) {
-    lines(shown.step ? shown.step.name : 'Working', x + 10, y + 16, 11.5, TEXT, w - 18, true);
+    name = lines(shown.step ? shown.step.name : 'Working', x + 10, y + 16, 11.5, TEXT, w - 18, true);
     text(time, x + 10, y + h - 7, 11, shown.tint, w - 18);
   } else {
-    text(shown.step ? shown.step.name : 'Working', x + 10, y + h / 2 - 3, 11.5, TEXT, w - 18, true);
+    name = [text(shown.step ? shown.step.name : 'Working', x + 10, y + h / 2 - 3, 11.5, TEXT, w - 18, true)];
     text(time, x + 10, y + h / 2 + 11, 11, shown.tint, w - 18);
   }
   g.globalAlpha = 1;
+  return name;
 }
 // Covers the line behind a box or a label.
 let behind = BG; // the color of the row being drawn
@@ -319,9 +336,9 @@ function stop(x, y, w, now) {
   const wide = g.measureText(said).width;
   const times = count > 1 && wide + 52 < w ? `×${count}` : '';
   cover(x + 21, y - 9, wide + (times ? 30 : 8), 18);
-  text(said, x + 24, y + 4, 12, state === 'failed' ? '#ff9aa4' : state === 'done' ? '#c3c8d8' : MUTED);
+  const word = text(said, x + 24, y + 4, 12, state === 'failed' ? '#ff9aa4' : state === 'done' ? '#c3c8d8' : MUTED);
   if (times) text(times, x + 30 + wide, y + 4, 11, '#767e96');
-  return 28 + wide + (times ? 24 : 0); // how far the mark and its words reach
+  return { reach: 28 + wide + (times ? 24 : 0), word }; // how far the mark and its words reach, and where the words are
 }
 
 function draw(clock) {
@@ -367,13 +384,12 @@ function draw(clock) {
     g.lineWidth = 2;
     g.stroke();
     const title = lane.title || (lane.key.startsWith('#') ? 'No pull request yet' : '');
-    text(lane.key, EDGE, y - (L.row >= 52 ? 11 : 3), 14, busy ? '#ffffff' : '#b9bfd0', L.label - 44, true);
-    if (L.row >= 52) lines(title, EDGE, y + 6, 12, busy ? '#b9bfd0' : '#9aa2b8', L.label - 44);
-    else text(title, EDGE, y + 13, 12, busy ? '#b9bfd0' : '#9aa2b8', L.label - 44);
     const roomy = L.row >= 52;
-    g.font = `600 14px ${FONT}`;
-    spot(`${key}`, pageOf(key), `Open ${key}`, EDGE - 4, y - (roomy ? 26 : 17), Math.min(g.measureText(lane.key).width, L.label - 44) + 8, roomy ? 19 : 17);
-    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, EDGE - 4, y + (roomy ? -7 : 1), L.label - 36, roomy ? 34 : 16);
+    const number = text(lane.key, EDGE, y - (roomy ? 11 : 3), 14, busy ? '#ffffff' : '#b9bfd0', L.label - 44, true);
+    const tint = busy ? '#b9bfd0' : '#9aa2b8';
+    const named = roomy ? lines(title, EDGE, y + 6, 12, tint, L.label - 44) : [text(title, EDGE, y + 13, 12, tint, L.label - 44)];
+    spot(`${key}`, pageOf(key), `Open ${key}`, EDGE - 4, y - (roomy ? 26 : 17), number[2] + 8, roomy ? 19 : 17, [number]);
+    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, EDGE - 4, y + (roomy ? -7 : 1), L.label - 36, roomy ? 34 : 16, named);
     cells.forEach((c, i) => {
       const x = L.label + i * L.stage;
       if (!c.run) return dot(x + 9, y, 3, i < reached ? '#4a5270' : FAINT);
@@ -382,9 +398,12 @@ function draw(clock) {
       const cell = `${lane.key}/${model.stations[i].key}/run`;
       const said = `${lane.key} ${model.stations[i].name}: open ${shown && shown.step ? 'the log' : 'the run'}`;
       if (shown) {
-        working(x, y - h / 2, w, h, shown, c);
-        spot(cell, stepUrl(c.run, shown.step), said, x, y - h / 2, w, h);
-      } else spot(cell, c.run.url, said, x, y - 12, Math.min(stop(x, y, w, c), w), 24);
+        const name = working(x, y - h / 2, w, h, shown, c);
+        spot(cell, stepUrl(c.run, shown.step), said, x, y - h / 2, w, h, name);
+      } else {
+        const { reach, word } = stop(x, y, w, c);
+        spot(cell, c.run.url, said, x, y - 12, Math.min(reach, w), 24, [word]);
+      }
     });
   });
 
@@ -394,11 +413,11 @@ function draw(clock) {
     const step = now.state === 'working' && active.filter((a) => a.run === now.run).at(-1);
     const shown = shine(`/${s.key}`, clock, step) || (now.state === 'working' && { tint: ACCENT, f: 1 });
     panelBox(x, y, wide, CONTROL_H, shown ? shown.tint : FAINT, shown ? shown.f : 0);
-    text(s.name, x + 12, y + 21, 12.5, shown ? TEXT : now.run ? '#b9bfd0' : '#8a92a8', wide - (now.count > 1 ? 50 : 24), true);
+    const name = text(s.name, x + 12, y + 21, 12.5, shown ? TEXT : now.run ? '#b9bfd0' : '#8a92a8', wide - (now.count > 1 ? 50 : 24), true);
     if (now.count > 1) text(`×${now.count}`, x + wide - 12, y + 21, 11, MUTED, 0, false, 'right');
     const said = !now.run ? 'not run yet' : shown ? (shown.step ? shown.step.name : 'Working') : now.state === 'done' ? `done in ${minutes(now.run.end - now.run.start)}` : now.state === 'waiting' ? `waits ${minutes(t - now.run.start)}` : now.state;
     text(said, x + 12, y + 39, 11.5, shown ? shown.tint : now.state === 'failed' ? '#ff9aa4' : now.run ? MUTED : '#8a92a8', wide - 24);
-    if (now.run) spot(`/${s.key}`, stepUrl(now.run, shown && shown.step), `${s.name}: open ${shown && shown.step ? 'the log' : 'the run'}`, x, y, wide, CONTROL_H);
+    if (now.run) spot(`/${s.key}`, stepUrl(now.run, shown && shown.step), `${s.name}: open ${shown && shown.step ? 'the log' : 'the run'}`, x, y, wide, CONTROL_H, [name]);
   });
 
   drawFlow(active, rows, clock);
@@ -411,9 +430,9 @@ function draw(clock) {
     dot(x + 28, y + TOOL_H / 2, 17, shown ? `${k.color}40` : '#ffffff0a');
     icon(k.key, x + 28, y + TOOL_H / 2, 18, shown ? '#ffffff' : k.color);
     const room = wide - 64;
-    text(k.name, x + 54, y + 25, 13, shown ? '#ffffff' : '#c3c8d8', room, true);
     const using = users.at(-1) || shown?.step;
-    if (using) spot(`tool/${k.key}`, stepUrl(using.run, using), `${k.name}: open the log of ${who(using.run)}`, x, y, wide, TOOL_H);
+    const name = text(k.name, x + 54, y + 25, 13, shown ? '#ffffff' : '#c3c8d8', room, true);
+    if (using) spot(`tool/${k.key}`, stepUrl(using.run, using), `${k.name}: open the log of ${who(using.run)}`, x, y, wide, TOOL_H, [name]);
     const names = [...new Set((users.length ? users : shown ? [shown.step] : []).map((s) => who(s.run)))];
     const { done, bad } = totals[k.key] || { done: 0, bad: 0 };
     if (names.length) text(names.length > 1 ? `${names.length} at once` : names[0], x + 54, y + 43, 11.5, shown.tint, room);
