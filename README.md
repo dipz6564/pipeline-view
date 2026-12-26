@@ -6,7 +6,9 @@ A web page that shows what a repository's GitHub Actions runs are doing, in two 
 
 - **Pipeline:** one row per issue or pull request, one column per stage. A stage that is working lights up with its
   current step, and lights travel from it to what the step uses, such as Claude, Git or the checks. "What is happening"
-  says the same in words. It works live and as a replay. The page always opens here, live.
+  says the same in words. It works live and as a replay. The page always opens here, live. Each part is its own link:
+  a row's number and title to the issue or pull request, a stage to its run (a working one to the job's log), a lit tool
+  to the log of the job using it, and the same in the lists beside the picture. Click a row anywhere else to see its runs.
 - **Board:** issues, pull requests, runs or runners in columns. "Column by" chooses between Stage, State, Status,
   Workflow and Machine. In the picture on top every column is a core with its count, and its items orbit it: running
   ones as comets, failed ones red. Click one to go to its card. Each part of a card is its own link: the issue, the pull

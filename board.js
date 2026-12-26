@@ -69,21 +69,27 @@ export function placeItems({ items, prs, checks }, model) {
 const runTone = (r) => (r.status !== 'completed' ? (r.status === 'in_progress' ? 'Running' : 'Queued') : failed(r.conclusion) ? 'Failed' : ({ success: 'Done', cancelled: 'Cancelled', skipped: 'Skipped', neutral: 'Skipped' }[r.conclusion] || 'Waiting'));
 const runWord = (r) => (r.status !== 'completed' ? runTone(r).toLowerCase() : { success: 'done', failure: 'failed' }[r.conclusion] || String(r.conclusion).replaceAll('_', ' '));
 
+const branchUrl = (site, branch) => `${site}/tree/${encodeURIComponent(branch).replaceAll('%2F', '/')}`;
+// The page of a lane: its issue, pull request or branch. "owner:branch" is in a fork, so it has none.
+export function laneUrl(repo, lane) {
+  const site = `https://github.com/${repo}`;
+  if (/^#\d+$/.test(lane)) return `${site}/issues/${lane.slice(1)}`;
+  if (/^PR \d+$/.test(lane)) return `${site}/pull/${lane.slice(3)}`;
+  return lane.includes(':') ? '' : branchUrl(site, lane);
+}
+
 // Returns [{ name, url, cards }]. A card is { key, id, refs, title, url, state, run, stage, tone, note, at }: `id`, `run` and
 // each of `refs` are { text, url }, `url` is the title's page and `state` the page that explains the state. An empty
 // address means there is no page for it. `tone` is one of STATES, or Cancelled, Skipped or Idle.
 export function boardColumns(by, data, model) {
   const site = `https://github.com/${data.repo}`;
-  const tree = (branch) => `${site}/tree/${encodeURIComponent(branch).replaceAll('%2F', '/')}`;
   const pulls = new Map((data.prs || []).map((p) => [p.number, p]));
   const pullRef = (p) => ({ text: `PR ${p.number}`, url: p.url });
   const issueRef = (n) => ({ text: `#${n}`, url: `${site}/issues/${n}` });
   // What a run belongs to: its issue or pull request, else its branch.
   const laneRef = (r) => {
-    if (!r.lane) return r.branch ? { text: r.branch, url: tree(r.branch) } : { text: '', url: '' };
-    if (/^#\d+$/.test(r.lane)) return issueRef(r.lane.slice(1));
-    if (/^PR \d+$/.test(r.lane)) return { text: r.lane, url: `${site}/pull/${r.lane.slice(3)}` };
-    return { text: r.lane, url: r.lane.includes(':') ? '' : tree(r.lane) }; // "owner:branch" is in a fork
+    if (!r.lane) return r.branch ? { text: r.branch, url: branchUrl(site, r.branch) } : { text: '', url: '' };
+    return { text: r.lane, url: laneUrl(data.repo, r.lane) };
   };
   const commitRef = (r) => ({ text: r.sha.slice(0, 7), url: `${site}/commit/${r.sha}` });
   if (by === 'Workflow') {
