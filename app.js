@@ -77,7 +77,7 @@ function text(s, x, y, size, fill, width, bold = false, align = 'left') {
   g.textAlign = align;
   const out = width ? fit(s, size, bold, width) : s;
   g.fillText(out, x, y);
-  return [x, y, g.measureText(out).width];
+  return [x, y, g.measureText(out).width, size];
 }
 // Two lines at most, broken between words.
 function lines(s, x, y, size, fill, width, bold = false) {
@@ -146,9 +146,16 @@ const pageOf = (lane) => (data ? laneUrl(data.repo, lane) : '');
 
 // ---------- links over the picture: real ones, so they open, copy and take focus like those on the board ----------
 let spots = []; // what the last picture drew that has a page
-// `words` are the pieces of text in the box, as [left, baseline, width]: they are underlined like the board's links.
-const spot = (key, url, label, x, y, w, h, words) => {
-  if (url) spots.push({ key, url, label, box: [x, y, w, h].map(Math.round), lines: words.map(([left, base, wide]) => [left - x, base - y + 3, wide].map(Math.round)) });
+// `words` are the pieces of text that are the link, as [left, baseline, width, size]. Only they take a click.
+const spot = (key, url, label, words) => {
+  const shown = words.filter(([, , wide]) => wide > 0);
+  if (!url || !shown.length) return;
+  const x = Math.round(Math.min(...shown.map(([left]) => left)));
+  const y = Math.round(Math.min(...shown.map(([, base, , size]) => base - size)));
+  const pieces = shown.map(([left, base, wide, size]) => [left - x, base - size - y, wide, size + 4].map(Math.round));
+  const w = Math.max(...pieces.map(([left, , wide]) => left + wide));
+  const h = Math.max(...pieces.map(([, top, , tall]) => top + tall));
+  spots.push({ key, url, label, box: [x, y, w, h], pieces });
 };
 const links = new Map(); // key -> its link, changed in place so that focus and a click are not lost
 function placeLinks() {
@@ -171,13 +178,13 @@ function placeLinks() {
       a.dataset.at = at;
       [a.style.left, a.style.top, a.style.width, a.style.height] = s.box.map((v) => `${v}px`);
     }
-    const under = s.lines.join(';');
-    if (a.dataset.under !== under) {
-      a.dataset.under = under;
-      a.replaceChildren(...s.lines.map(([left, top, wide]) => {
-        const line = document.createElement('i');
-        Object.assign(line.style, { left: `${left}px`, top: `${top}px`, width: `${wide}px` });
-        return line;
+    const words = s.pieces.join(';');
+    if (a.dataset.words !== words) {
+      a.dataset.words = words;
+      a.replaceChildren(...s.pieces.map(([left, top, wide, tall]) => {
+        const piece = document.createElement('i');
+        Object.assign(piece.style, { left: `${left}px`, top: `${top}px`, width: `${wide}px`, height: `${tall}px` });
+        return piece;
       }));
     }
   }
@@ -338,7 +345,7 @@ function stop(x, y, w, now) {
   cover(x + 21, y - 9, wide + (times ? 30 : 8), 18);
   const word = text(said, x + 24, y + 4, 12, state === 'failed' ? '#ff9aa4' : state === 'done' ? '#c3c8d8' : MUTED);
   if (times) text(times, x + 30 + wide, y + 4, 11, '#767e96');
-  return { reach: 28 + wide + (times ? 24 : 0), word }; // how far the mark and its words reach, and where the words are
+  return word;
 }
 
 function draw(clock) {
@@ -388,8 +395,8 @@ function draw(clock) {
     const number = text(lane.key, EDGE, y - (roomy ? 11 : 3), 14, busy ? '#ffffff' : '#b9bfd0', L.label - 44, true);
     const tint = busy ? '#b9bfd0' : '#9aa2b8';
     const named = roomy ? lines(title, EDGE, y + 6, 12, tint, L.label - 44) : [text(title, EDGE, y + 13, 12, tint, L.label - 44)];
-    spot(`${key}`, pageOf(key), `Open ${key}`, EDGE - 4, y - (roomy ? 26 : 17), number[2] + 8, roomy ? 19 : 17, [number]);
-    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, EDGE - 4, y + (roomy ? -7 : 1), L.label - 36, roomy ? 34 : 16, named);
+    spot(`${key}`, pageOf(key), `Open ${key}`, [number]);
+    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, named);
     cells.forEach((c, i) => {
       const x = L.label + i * L.stage;
       if (!c.run) return dot(x + 9, y, 3, i < reached ? '#4a5270' : FAINT);
@@ -399,10 +406,9 @@ function draw(clock) {
       const said = `${lane.key} ${model.stations[i].name}: open ${shown && shown.step ? 'the log' : 'the run'}`;
       if (shown) {
         const name = working(x, y - h / 2, w, h, shown, c);
-        spot(cell, stepUrl(c.run, shown.step), said, x, y - h / 2, w, h, name);
+        spot(cell, stepUrl(c.run, shown.step), said, name);
       } else {
-        const { reach, word } = stop(x, y, w, c);
-        spot(cell, c.run.url, said, x, y - 12, Math.min(reach, w), 24, [word]);
+        spot(cell, c.run.url, said, [stop(x, y, w, c)]);
       }
     });
   });
@@ -417,7 +423,7 @@ function draw(clock) {
     if (now.count > 1) text(`×${now.count}`, x + wide - 12, y + 21, 11, MUTED, 0, false, 'right');
     const said = !now.run ? 'not run yet' : shown ? (shown.step ? shown.step.name : 'Working') : now.state === 'done' ? `done in ${minutes(now.run.end - now.run.start)}` : now.state === 'waiting' ? `waits ${minutes(t - now.run.start)}` : now.state;
     text(said, x + 12, y + 39, 11.5, shown ? shown.tint : now.state === 'failed' ? '#ff9aa4' : now.run ? MUTED : '#8a92a8', wide - 24);
-    if (now.run) spot(`/${s.key}`, stepUrl(now.run, shown && shown.step), `${s.name}: open ${shown && shown.step ? 'the log' : 'the run'}`, x, y, wide, CONTROL_H, [name]);
+    if (now.run) spot(`/${s.key}`, stepUrl(now.run, shown && shown.step), `${s.name}: open ${shown && shown.step ? 'the log' : 'the run'}`, [name]);
   });
 
   drawFlow(active, rows, clock);
@@ -432,7 +438,7 @@ function draw(clock) {
     const room = wide - 64;
     const using = users.at(-1) || shown?.step;
     const name = text(k.name, x + 54, y + 25, 13, shown ? '#ffffff' : '#c3c8d8', room, true);
-    if (using) spot(`tool/${k.key}`, stepUrl(using.run, using), `${k.name}: open the log of ${who(using.run)}`, x, y, wide, TOOL_H, [name]);
+    if (using) spot(`tool/${k.key}`, stepUrl(using.run, using), `${k.name}: open the log of ${who(using.run)}`, [name]);
     const names = [...new Set((users.length ? users : shown ? [shown.step] : []).map((s) => who(s.run)))];
     const { done, bad } = totals[k.key] || { done: 0, bad: 0 };
     if (names.length) text(names.length > 1 ? `${names.length} at once` : names[0], x + 54, y + 43, 11.5, shown.tint, room);
@@ -728,7 +734,7 @@ function drawBoard() {
       const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.flatMap((_, i) => [...(i ? [el('s')] : []), i === at ? stateMark(k.tone) : el('i', { className: i < at ? 'past' : '' })]))];
       const li = el('li', { className: `card ${k.tone.toLowerCase()}${hot(k.tone) ? ' urgent' : ''}` },
         el('span', { className: 'top' }, stateMark(k.tone), link(k.id, 'id'), ...k.refs.map((r) => link(r, 'ref')), ...(!URGENT.includes(k.tone) ? [] : [link({ text: k.tone, url: k.state }, 'tone')])),
-        link({ text: k.title, url: k.url }, 'title'),
+        el('span', { className: 'clip' }, link({ text: k.title, url: k.url }, 'title')), // so that only the words are the link
         el('span', { className: 'foot' }, ...(k.run ? [link(k.run, 'run')] : []), el('span', { className: 'when', textContent: k.when }), ...way));
       li.dataset.id = k.key;
       return li;
