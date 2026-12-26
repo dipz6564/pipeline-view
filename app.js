@@ -1,5 +1,5 @@
 import { STATIONS, KINDS, buildModel, assignColumns, columnsAt, stateAt, failed } from './model.js';
-import { groupings, boardColumns } from './board.js';
+import { groupings, boardColumns, laneUrl } from './board.js';
 import { createOrbit } from './orbit.js';
 import { createStore, github } from './store.js';
 
@@ -137,6 +137,37 @@ function icon(kind, x, y, size, stroke) {
 const minutes = (msec) => (msec < 60_000 ? `${Math.max(0, Math.round(msec / 1000))} s` : msec < 5_400_000 ? `${Math.round(msec / 60_000)} min` : `${(msec / 3_600_000).toFixed(1)} h`);
 const who = (r) => (r.lane ? `${r.lane} ${r.stationName}` : r.stationName);
 const place = (r) => `${r.lane || ''}/${r.station}`;
+// The log of the job a step belongs to, else its run.
+const stepUrl = (run, step) => run.jobs.find((j) => j.name === step?.job)?.url || run.url;
+const pageOf = (lane) => (data ? laneUrl(data.repo, lane) : '');
+
+// ---------- links over the picture: real ones, so they open, copy and take focus like those on the board ----------
+let spots = []; // what the last picture drew that has a page
+const spot = (key, url, label, x, y, w, h) => { if (url) spots.push({ key, url, label, box: [x, y, w, h].map(Math.round) }); };
+const links = new Map(); // key -> its link, changed in place so that focus and a click are not lost
+function placeLinks() {
+  const layer = $('links');
+  const kept = new Set();
+  for (const s of spots) {
+    let a = links.get(s.key);
+    if (!a) {
+      a = document.createElement('a');
+      a.target = '_blank';
+      a.rel = 'noreferrer';
+      links.set(s.key, a);
+      layer.append(a);
+    }
+    kept.add(s.key);
+    if (a.getAttribute('href') !== s.url) a.href = s.url;
+    if (a.title !== s.label) { a.title = s.label; a.ariaLabel = s.label; }
+    const at = s.box.join();
+    if (a.dataset.at !== at) {
+      a.dataset.at = at;
+      [a.style.left, a.style.top, a.style.width, a.style.height] = s.box.map((v) => `${v}px`);
+    }
+  }
+  for (const [key, a] of links) if (!kept.has(key)) { a.remove(); links.delete(key); }
+}
 
 // What a station shows at time t: the run that is working, else the latest one.
 function current(runs) {
@@ -290,6 +321,7 @@ function stop(x, y, w, now) {
   cover(x + 21, y - 9, wide + (times ? 30 : 8), 18);
   text(said, x + 24, y + 4, 12, state === 'failed' ? '#ff9aa4' : state === 'done' ? '#c3c8d8' : MUTED);
   if (times) text(times, x + 30 + wide, y + 4, 11, '#767e96');
+  return 28 + wide + (times ? 24 : 0); // how far the mark and its words reach
 }
 
 function draw(clock) {
@@ -302,6 +334,7 @@ function draw(clock) {
   layout(cw, ch);
   g.setTransform(ratio, 0, 0, ratio, 0, 0);
   g.clearRect(0, 0, cw, ch);
+  spots = [];
   const rows = columnsAt(plan, ROWS, t);
   const active = model.steps.filter((s) => s.start <= t && t < s.end);
   for (const s of active) for (const key of [place(s.run), s.kind]) light(key, s, clock);
@@ -337,13 +370,21 @@ function draw(clock) {
     text(lane.key, EDGE, y - (L.row >= 52 ? 11 : 3), 14, busy ? '#ffffff' : '#b9bfd0', L.label - 44, true);
     if (L.row >= 52) lines(title, EDGE, y + 6, 12, busy ? '#b9bfd0' : '#9aa2b8', L.label - 44);
     else text(title, EDGE, y + 13, 12, busy ? '#b9bfd0' : '#9aa2b8', L.label - 44);
+    const roomy = L.row >= 52;
+    g.font = `600 14px ${FONT}`;
+    spot(`${key}`, pageOf(key), `Open ${key}`, EDGE - 4, y - (roomy ? 26 : 17), Math.min(g.measureText(lane.key).width, L.label - 44) + 8, roomy ? 19 : 17);
+    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, EDGE - 4, y + (roomy ? -7 : 1), L.label - 36, roomy ? 34 : 16);
     cells.forEach((c, i) => {
       const x = L.label + i * L.stage;
       if (!c.run) return dot(x + 9, y, 3, i < reached ? '#4a5270' : FAINT);
       const step = c.state === 'working' && active.filter((s) => s.run === c.run).at(-1);
       const shown = shine(`${lane.key}/${model.stations[i].key}`, clock, step) || (c.state === 'working' && { tint: ACCENT, f: 1 });
-      if (shown) working(x, y - h / 2, w, h, shown, c);
-      else stop(x, y, w, c);
+      const cell = `${lane.key}/${model.stations[i].key}/run`;
+      const said = `${lane.key} ${model.stations[i].name}: open ${shown && shown.step ? 'the log' : 'the run'}`;
+      if (shown) {
+        working(x, y - h / 2, w, h, shown, c);
+        spot(cell, stepUrl(c.run, shown.step), said, x, y - h / 2, w, h);
+      } else spot(cell, c.run.url, said, x, y - 12, Math.min(stop(x, y, w, c), w), 24);
     });
   });
 
@@ -357,6 +398,7 @@ function draw(clock) {
     if (now.count > 1) text(`×${now.count}`, x + wide - 12, y + 21, 11, MUTED, 0, false, 'right');
     const said = !now.run ? 'not run yet' : shown ? (shown.step ? shown.step.name : 'Working') : now.state === 'done' ? `done in ${minutes(now.run.end - now.run.start)}` : now.state === 'waiting' ? `waits ${minutes(t - now.run.start)}` : now.state;
     text(said, x + 12, y + 39, 11.5, shown ? shown.tint : now.state === 'failed' ? '#ff9aa4' : now.run ? MUTED : '#8a92a8', wide - 24);
+    if (now.run) spot(`/${s.key}`, stepUrl(now.run, shown && shown.step), `${s.name}: open ${shown && shown.step ? 'the log' : 'the run'}`, x, y, wide, CONTROL_H);
   });
 
   drawFlow(active, rows, clock);
@@ -370,6 +412,8 @@ function draw(clock) {
     icon(k.key, x + 28, y + TOOL_H / 2, 18, shown ? '#ffffff' : k.color);
     const room = wide - 64;
     text(k.name, x + 54, y + 25, 13, shown ? '#ffffff' : '#c3c8d8', room, true);
+    const using = users.at(-1) || shown?.step;
+    if (using) spot(`tool/${k.key}`, stepUrl(using.run, using), `${k.name}: open the log of ${who(using.run)}`, x, y, wide, TOOL_H);
     const names = [...new Set((users.length ? users : shown ? [shown.step] : []).map((s) => who(s.run)))];
     const { done, bad } = totals[k.key] || { done: 0, bad: 0 };
     if (names.length) text(names.length > 1 ? `${names.length} at once` : names[0], x + 54, y + 43, 11.5, shown.tint, room);
@@ -466,6 +510,7 @@ function frame(clock) {
     }
     if (t > before && t - before < 600_000) mark(before, t, clock);
     draw(clock);
+    placeLinks();
     if (clock - lastPanel > 200) {
       lastPanel = clock;
       panel();
@@ -482,6 +527,17 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 const set = (id, v) => { if ($(id).textContent !== String(v)) $(id).textContent = v; };
+// A link to GitHub, or plain words where there is no page.
+function point(a, words, url) {
+  if (a.textContent !== words) a.textContent = words;
+  if (!url) a.removeAttribute('href');
+  else if (a.getAttribute('href') !== url) a.href = url;
+}
+const link = (words = '', url = '') => {
+  const a = el('a', { target: '_blank', rel: 'noreferrer' });
+  point(a, words, url);
+  return a;
+};
 let shown = '';
 let totals = {}; // per tool: steps done and failed so far
 function panel() {
@@ -497,15 +553,21 @@ function panel() {
   const going = model.runs.filter((r) => r.start <= t && t < r.end).map((r) => {
     const step = model.steps.findLast((s) => s.run === r && s.start <= t && t < s.end);
     const waits = stateAt(r, t) === 'waiting';
-    return { r, tint: step ? color[step.kind] : waits ? '#ffc77d' : ACCENT, what: step ? step.name : waits ? 'Waiting' : 'Working', time: minutes(t - r.start) };
+    return { r, url: stepUrl(r, step), tint: step ? color[step.kind] : waits ? '#ffc77d' : ACCENT, what: step ? step.name : waits ? 'Waiting' : 'Working', time: minutes(t - r.start) };
   }).sort((a, b) => b.r.start - a.r.start); // one fixed order, so no card jumps while you reach for it
   // Cards are changed in place, so a link keeps its focus and a click is not lost.
   const list = $('now'), old = new Map([...list.children].map((li) => [li.dataset.run, li]));
   const cards = going.map((x) => {
-    const li = old.get(String(x.r.id)) || el('li', {}, el('a', { href: x.r.url, target: '_blank', rel: 'noreferrer' }), el('time'), el('span'));
+    const li = old.get(String(x.r.id)) || el('li', {}, el('b', {}, link(), ' ', link()), el('time'), el('a', { className: 'what', target: '_blank', rel: 'noreferrer' }));
     li.dataset.run = x.r.id;
     li.style.setProperty('--c', x.tint);
-    [who(x.r), x.time, x.what].forEach((said, i) => { if (li.children[i].textContent !== said) li.children[i].textContent = said; });
+    const [head, time, what] = li.children;
+    const [ref, run] = head.children;
+    ref.hidden = !x.r.lane;
+    point(ref, x.r.lane || '', x.r.lane ? pageOf(x.r.lane) : '');
+    point(run, x.r.stationName, x.r.url);
+    point(what, x.what, x.url);
+    if (time.textContent !== x.time) time.textContent = x.time;
     return li;
   });
   if (!cards.length) {
@@ -527,25 +589,25 @@ function panel() {
   $('feed').replaceChildren(...events.slice(Math.max(0, n - 40), n).reverse().map((e) => {
     const mark = el('i', { className: 'dot' });
     mark.style.background = e.color;
-    return el('li', {}, mark, el('span', { textContent: e.text }), el('time', { textContent: hm(e.at) }));
+    return el('li', {}, mark, el('span', {}, link(e.text, e.url)), el('time', { textContent: hm(e.at) }));
   }));
   $('detail').hidden = !lane && !model.lanes.size;
   if (!lane) return $('detail').replaceChildren(el('p', { textContent: 'Click a row to see its runs.' }));
   $('detail').replaceChildren(
-    el('h2', { textContent: lane.key }),
-    el('p', { textContent: lane.pr ? `PR ${lane.pr.number}: ${lane.title}` : lane.title || (lane.key.startsWith('#') ? 'No pull request yet' : 'Runs on this branch') }),
-    el('ul', {}, ...lane.runs.filter((r) => r.start <= t).slice(-12).reverse().map((r) => el('li', { className: stateAt(r, t) }, el('i', { className: 'dot' }), el('a', { href: r.url, target: '_blank', rel: 'noreferrer', textContent: r.stationName }), el('span', { textContent: stateAt(r, t) }), el('time', { textContent: hm(r.start) })))),
+    el('h2', {}, link(lane.key, pageOf(lane.key))),
+    el('p', {}, link(lane.pr ? `PR ${lane.pr.number}: ${lane.title}` : lane.title || (lane.key.startsWith('#') ? 'No pull request yet' : 'Runs on this branch'), lane.pr?.url || pageOf(lane.key))),
+    el('ul', {}, ...lane.runs.filter((r) => r.start <= t).slice(-12).reverse().map((r) => el('li', { className: stateAt(r, t) }, el('i', { className: 'dot' }), el('a', { href: r.url, target: '_blank', rel: 'noreferrer', textContent: r.stationName }), el('span', {}, link(stateAt(r, t), r.url)), el('time', { textContent: hm(r.start) })))),
   );
 }
 function makeEvents() {
   const out = [];
   for (const r of model.runs) {
-    out.push({ at: r.start, color: '#5a6280', text: `${who(r)}: started` });
-    if (Number.isFinite(r.end)) out.push({ at: r.end, color: failed(r.conclusion) ? RED : r.conclusion === 'success' ? GREEN : '#6d7694', text: `${who(r)}: ${{ success: 'done', failure: 'failed' }[r.conclusion] || r.conclusion}` });
+    out.push({ at: r.start, color: '#5a6280', url: r.url, text: `${who(r)}: started` });
+    if (Number.isFinite(r.end)) out.push({ at: r.end, url: r.url, color: failed(r.conclusion) ? RED : r.conclusion === 'success' ? GREEN : '#6d7694', text: `${who(r)}: ${{ success: 'done', failure: 'failed' }[r.conclusion] || r.conclusion}` });
   }
   for (const s of model.steps) {
-    if (s.failed) out.push({ at: s.end, color: RED, text: `${who(s.run)}: "${s.name}" failed` });
-    else if (['claude', 'build', 'test'].includes(s.kind)) out.push({ at: s.start, color: color[s.kind], text: `${who(s.run)}: ${s.name}` });
+    if (s.failed) out.push({ at: s.end, url: stepUrl(s.run, s), color: RED, text: `${who(s.run)}: "${s.name}" failed` });
+    else if (['claude', 'build', 'test'].includes(s.kind)) out.push({ at: s.start, url: stepUrl(s.run, s), color: color[s.kind], text: `${who(s.run)}: ${s.name}` });
   }
   return out.filter((e) => e.at >= from).sort((a, b) => a.at - b.at);
 }
@@ -803,18 +865,18 @@ $('scrub').oninput = (e) => {
   t = from + (Number(e.target.value) / 1000) * (to - from);
 };
 const rowAt = (e) => {
-  const row = Math.floor((e.offsetY - ROW_Y) / L.row);
+  const row = Math.floor((e.clientY - canvas.getBoundingClientRect().top - ROW_Y) / L.row);
   return row >= 0 && row < ROWS ? row : -1;
 };
 canvas.onclick = (e) => {
   const key = columnsAt(plan, ROWS, t)[rowAt(e)] || null;
   selected = key === selected ? null : key;
 };
-canvas.onpointermove = (e) => {
+$('sheet').onpointermove = (e) => {
   hover = e.pointerType === 'mouse' ? rowAt(e) : -1;
   canvas.style.cursor = columnsAt(plan, ROWS, t)[hover] ? 'pointer' : '';
 };
-canvas.onpointerleave = () => { hover = -1; };
+$('sheet').onpointerleave = () => { hover = -1; };
 
 // ---------- sign-in and repositories: both stay in this browser ----------
 const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', last: 'pipeline-view.last', by: 'pipeline-view.by' };

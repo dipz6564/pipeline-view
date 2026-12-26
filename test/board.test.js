@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildModel } from '../model.js';
-import { boardColumns, groupings, placeItems } from '../board.js';
+import { boardColumns, groupings, laneUrl, placeItems } from '../board.js';
 
 const item = (number, labels = [], extra = {}) => ({ number, title: `t${number}`, url: '', labels, pull: false, draft: false, merged: false, closed: null, updated: number, ...extra });
 const run = (id, workflow, title, extra = {}) => ({ id, attempt: 1, workflow, title, status: 'completed', conclusion: 'success', branch: 'main', sha: 'c', url: `run${id}`, start: id, end: id + 10, jobs: [], ...extra });
@@ -107,4 +107,10 @@ test('a failed item leads to what failed', () => {
   const card = (runs) => boardColumns('State', data, buildModel({ prs, runs: [run(1, 'claude-gate', 'g'), ...runs] })).find((c) => c.name === 'Failed').cards[0];
   assert.equal(card([]).state, 'pull5/checks');
   assert.equal(card([run(2, 'ci', 'a', { branch: 'x', conclusion: 'failure' }), run(3, 'ci', 'b', { branch: 'x' })]).state, 'run2');
+});
+
+test('a lane has the page of its issue, pull request or branch', () => {
+  assert.deepEqual(['#7', 'PR 12', 'fix/a b', 'someone:main'].map((lane) => laneUrl('o/r', lane)), [
+    'https://github.com/o/r/issues/7', 'https://github.com/o/r/pull/12', 'https://github.com/o/r/tree/fix/a%20b', '',
+  ]);
 });
