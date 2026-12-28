@@ -14,6 +14,30 @@ const MOVING = new Set(['Assess', 'Plan', 'Design', 'Build', 'Review', 'UI revie
 
 export const groupings = (pipeline) => [...(pipeline ? ['Stage', 'State'] : []), 'Status', 'Workflow', 'Machine'];
 
+// The pipeline's own status issues are not work, so the board leaves them out.
+const isWork = (i) => !i.labels.includes('claude-dashboard') && !i.labels.includes('claude-health');
+
+// The first open milestone, by name, that still has open issues. "M2" comes before "M10".
+export const currentMilestone = (items) => items.filter((i) => isWork(i) && !i.closed && !i.pull && i.milestone?.open).map((i) => i.milestone.title)
+  .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }))[0] || '';
+
+// What each view shows of the placed items. All but the first show only open ones.
+export const EVERYTHING = 'Everything';
+const any = (i, ...names) => names.some((n) => i.labels.includes(n));
+const SHOWS = new Map([
+  ['My approvals', (i) => i.pull && any(i, 'needs-approval') && !any(i, 'approved-merge')],
+  ['Needs you', (i) => i.stage === 'Needs you'],
+  ['Stuck', (i) => any(i, 'retry-1', 'retry-2', 'conflict', 'changes-needed', 'review:block')],
+  ['Current milestone', (i, milestone) => !i.pull && Boolean(milestone) && i.milestone?.title === milestone],
+  ['Running now', (i) => Boolean(i.run)],
+  ['Backlog', (i) => !i.pull && !any(i, 'epic')],
+  ['Epics', (i) => !i.pull && any(i, 'epic')],
+  ['Urgent', (i) => !i.pull && any(i, 'p0', 'p1')],
+  ['Bug triage', (i) => !i.pull && any(i, 'bug')],
+  ['Open PRs', (i) => i.pull],
+]);
+export const VIEWS = [EVERYTHING, ...SHOWS.keys()];
+
 // The labels' answer for an open pull request; `checks` is 'failed' when its newest commit failed a check.
 function pullStage(p, checks) {
   const has = (...names) => names.some((n) => p.labels.includes(n));
@@ -52,7 +76,7 @@ export function placeItems({ items, prs, checks }, model) {
     const rank = (x) => (x.status === 'in_progress' ? 2 : 0) + (RUN_STAGE[x.workflow] ? 1 : 0);
     if (!going.has(r.lane) || rank(r) > rank(going.get(r.lane))) going.set(r.lane, r);
   }
-  return items.filter((i) => !i.labels.includes('claude-dashboard') && !i.labels.includes('claude-health')).map((i) => {
+  return items.filter(isWork).map((i) => {
     if (i.closed) return { ...i, stage: 'Done', state: 'Done', run: null };
     const pull = i.pull ? i : pullOfIssue.get(i.number);
     let [stage, state] = pull ? pullStage(pull, checks.get(pulls.get(pull.number)?.sha)) : issueStage(i);
@@ -81,7 +105,8 @@ export function laneUrl(repo, lane) {
 // Returns [{ name, url, cards }]. A card is { key, id, refs, title, url, state, run, stage, tone, note, at }: `id`, `run` and
 // each of `refs` are { text, url }, `url` is the title's page and `state` the page that explains the state. An empty
 // address means there is no page for it. `tone` is one of STATES, or Cancelled, Skipped or Idle.
-export function boardColumns(by, data, model) {
+// `view` is one of VIEWS; it does not apply to workflows and machines.
+export function boardColumns(by, data, model, view = EVERYTHING) {
   const site = `https://github.com/${data.repo}`;
   const pulls = new Map((data.prs || []).map((p) => [p.number, p]));
   const pullRef = (p) => ({ text: `PR ${p.number}`, url: p.url });
@@ -121,7 +146,9 @@ export function boardColumns(by, data, model) {
     }));
     return [{ name: 'Busy', url: '', cards: cards.filter((c) => c.tone === 'Running') }, { name: 'Idle', url: '', cards: cards.filter((c) => c.tone !== 'Running') }];
   }
-  const items = placeItems(data, model).sort((a, b) => b.updated - a.updated);
+  const shows = SHOWS.get(view);
+  const milestone = shows && currentMilestone(data.items);
+  const items = placeItems(data, model).filter((i) => !shows || (!i.closed && shows(i, milestone))).sort((a, b) => b.updated - a.updated);
   const status = (i) => (i.closed ? 'Done' : i.run || i.hasPull || (model.pipeline && MOVING.has(i.stage)) ? 'In progress' : 'Todo');
   const column = { Stage: (i) => i.stage, State: (i) => i.state, Status: status }[by];
   const card = (i) => {

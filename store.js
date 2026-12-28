@@ -82,6 +82,7 @@ export function createStore({ repo, get: fetchJson, cache = { load: () => ({}), 
   const toItem = (i) => ({
     number: i.number, title: i.title, url: i.html_url, labels: i.labels.map((l) => l.name), pull: Boolean(i.pull_request), draft: Boolean(i.draft),
     merged: Boolean(i.pull_request?.merged_at), closed: ms(i.closed_at), updated: ms(i.updated_at),
+    milestone: i.milestone ? { title: i.milestone.title, open: i.milestone.state === 'open' } : null,
   });
 
   // The first page tells whether there are more; those are then asked for together, all when GitHub says how many there

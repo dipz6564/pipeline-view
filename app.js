@@ -1,5 +1,5 @@
 import { STATIONS, KINDS, buildModel, assignColumns, columnsAt, stateAt, failed } from './model.js';
-import { groupings, boardColumns, laneUrl } from './board.js';
+import { EVERYTHING, VIEWS, groupings, boardColumns, currentMilestone, laneUrl } from './board.js';
 import { createOrbit } from './orbit.js';
 import { createStore, github } from './store.js';
 
@@ -679,11 +679,15 @@ function drawBoard() {
   const by = $('by').value;
   const fromRuns = by === 'Workflow' || by === 'Machine';
   $('hours-label').hidden = !fromRuns;
+  // The views go by the pipeline's labels, so a repository without it has none.
+  $('show-label').hidden = fromRuns || !model.pipeline;
+  const show = $('show-label').hidden ? EVERYTHING : $('show').value;
+  const milestone = show === 'Current milestone' ? currentMilestone(data.items) : '';
   const alert = !fromRuns && data.itemsRefused;
-  set('board-note', !fromRuns && data.itemsError && !alert ? data.itemsError : NOTES[by]);
+  set('board-note', !fromRuns && data.itemsError && !alert ? data.itemsError : milestone ? `Open issues in ${milestone}.` : show !== EVERYTHING ? 'Worked out from labels, pull requests and runs. Only open items are in this view.' : NOTES[by]);
   $('board-alert').hidden = !alert;
   if (alert) set('alert-text', data.itemsError);
-  groups = boardColumns(by, data, model);
+  groups = boardColumns(by, data, model, show);
   const counts = tally(groups.flatMap((c) => c.cards));
   if (only && !counts.some(([tone]) => tone === only)) only = null;
   const hot = (tone) => URGENT.includes(tone) && !(fromRuns && tone === 'Failed');
@@ -695,7 +699,7 @@ function drawBoard() {
     return { name: c.name, url: c.url, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
   const empty = !counts.length && loaded && !data.error;
-  const stamp = JSON.stringify([by, only, columns, counts, empty]);
+  const stamp = JSON.stringify([by, show, only, columns, counts, empty]);
   if (stamp === drawn) return;
   drawn = stamp;
   const box = $('columns');
@@ -747,7 +751,7 @@ function drawBoard() {
     section.dataset.name = c.name;
     return section;
   }));
-  if (empty) box.append(el('p', { textContent: fromRuns ? 'No runs in this time. Choose a longer one.' : 'No open issues or pull requests, and none closed in the last 7 days.' }));
+  if (empty) box.append(el('p', { textContent: fromRuns ? 'No runs in this time. Choose a longer one.' : show !== EVERYTHING ? `Nothing in "${show}" now.` : 'No open issues or pull requests, and none closed in the last 7 days.' }));
   box.scrollLeft = left;
   for (const c of box.querySelectorAll('section')) c.lastChild.scrollTop = tops[c.dataset.name] || 0;
   if (focus) {
@@ -878,6 +882,7 @@ function setView(v) {
 $('v-runs').onclick = () => setView('runs');
 $('v-board').onclick = () => setView('board');
 $('by').onchange = () => { keep(KEYS.by, $('by').value); load(); };
+$('show').onchange = () => { keep(KEYS.show, $('show').value); only = null; load(); };
 $('live').onclick = () => { setMode('live'); load(); };
 // A replay starts at the beginning once all its steps are here; load() sees to that.
 $('replay').onclick = () => { setMode('replay'); started = false; setPlaying(true); load(); };
@@ -904,7 +909,7 @@ $('sheet').onpointermove = (e) => {
 $('sheet').onpointerleave = () => { hover = -1; };
 
 // ---------- sign-in and repositories: both stay in this browser ----------
-const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', last: 'pipeline-view.last', by: 'pipeline-view.by' };
+const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', last: 'pipeline-view.last', by: 'pipeline-view.by', show: 'pipeline-view.show' };
 const saved = (key) => {
   try {
     return JSON.parse(localStorage.getItem(key));
@@ -1021,7 +1026,8 @@ $('signin').onsubmit = (e) => {
   open($('f-repo').value.trim());
 };
 $('forget').onclick = () => {
-  for (const k of [KEYS.repo, KEYS.repos, KEYS.by]) localStorage.removeItem(k);
+  for (const k of [KEYS.repo, KEYS.repos, KEYS.by, KEYS.show]) localStorage.removeItem(k);
+  $('show').value = EVERYTHING;
   signOut();
 };
 // Signing out in one tab ends the others too.
@@ -1030,6 +1036,9 @@ addEventListener('storage', (e) => {
 });
 document.addEventListener('visibilitychange', load);
 
+$('show').replaceChildren(...VIEWS.map((v) => el('option', { value: v, textContent: v })));
+const wantedView = localStorage.getItem(KEYS.show);
+$('show').value = VIEWS.includes(wantedView) ? wantedView : EVERYTHING;
 for (const k of ['jobs', 'view']) localStorage.removeItem(`pipeline-view.${k}`); // left by earlier versions
 setMode('live');
 setPlaying(playing);
