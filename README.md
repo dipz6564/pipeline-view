@@ -14,6 +14,9 @@ A web page that shows what a repository's GitHub Actions runs are doing, in two 
   ones as comets, failed ones red. Click one to go to its card. Each part of a card is its own link: the issue, the pull
   request, the run, the state (to the run that explains it) and the title. The counts at the top right show only the
   items in one state. What runs or failed comes first in each column, except in Workflow, where the newest run does.
+  "Show" narrows Stage, State and Status to one view: My approvals, Needs you, Stuck, Current milestone, Running now,
+  Backlog, Epics, Urgent, Bug triage or Open PRs. The page remembers the choice. The current milestone is the first open
+  one, by name, that still has open issues. A repository without the pipeline's workflows has no "Show".
 
 The name at the top left switches between repositories.
 
@@ -37,7 +40,7 @@ The board does not read a GitHub Project. It works out where each item is from l
 differ from a Project that is edited by hand. Closed items stay for 7 days. Machine lists the runners that took a job in
 the chosen time; an idle one may also be switched off.
 
-Stations and workflow names are listed at the top of `model.js`, the board's rules at the top of `board.js`. A repository
-without those workflows gets its own workflows as stations, and no Stage or State.
+Stations and workflow names are listed at the top of `model.js`, the board's rules and views at the top of `board.js`.
+A repository without those workflows gets its own workflows as stations, and no Stage or State.
 
 Tests: `npm test` (Node 20 or later, no dependencies).
