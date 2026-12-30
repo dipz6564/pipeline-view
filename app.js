@@ -57,6 +57,7 @@ const scroller = $('rows'); // lies over the rows: the canvas draws them where i
 let scrolled = 0;
 const g = canvas.getContext('2d');
 let hover = -1;
+let mouse = null; // where it last was over the sheet
 let ratio = 1;
 const FONT = '"Segoe UI Variable Text", system-ui, sans-serif';
 const fitted = new Map();
@@ -161,6 +162,7 @@ const spot = (key, url, label, words, inRow = false) => {
   spots.push({ key, url, label, box: [x, inRow ? Math.round(y - ROW_Y + scrolled) : y, w, h], pieces, inRow });
 };
 const links = new Map(); // key -> its link, changed in place so that focus and a click are not lost
+const rowOf = (y) => Math.floor(y / L.row);
 function placeLinks() {
   const layer = $('links');
   const kept = new Set();
@@ -171,7 +173,9 @@ function placeLinks() {
       a.target = '_blank';
       a.rel = 'noreferrer';
       links.set(s.key, a);
-      (s.inRow ? scroller : layer).append(a);
+      // Between the links of the rows above and below, so that Tab goes down the rows.
+      const next = s.inRow && [...scroller.querySelectorAll('a')].find((b) => rowOf(b.offsetTop) > rowOf(s.box[1]));
+      (s.inRow ? scroller : layer).insertBefore(a, next || null);
     }
     kept.add(s.key);
     if (a.getAttribute('href') !== s.url) a.href = s.url;
@@ -921,11 +925,13 @@ $('sheet').onclick = (e) => {
   const key = columnsAt(plan, ROWS, t)[rowAt(e)] || null;
   selected = key === selected ? null : key;
 };
-$('sheet').onpointermove = (e) => {
-  hover = e.pointerType === 'mouse' ? rowAt(e) : -1;
+const underMouse = () => {
+  hover = mouse ? rowAt(mouse) : -1;
   $('sheet').style.cursor = columnsAt(plan, ROWS, t)[hover] ? 'pointer' : '';
 };
-$('sheet').onpointerleave = () => { hover = -1; };
+$('sheet').onpointermove = (e) => { mouse = e.pointerType === 'mouse' ? e : null; underMouse(); };
+$('sheet').onpointerleave = () => { mouse = null; underMouse(); };
+scroller.onscroll = underMouse; // another row comes under a mouse that stays where it is
 
 // ---------- sign-in and repositories: both stay in this browser ----------
 const KEYS = { repo: 'pipeline-view.repo', repos: 'pipeline-view.repos', token: 'pipeline-view.token', jobs: 'pipeline-view.jobs2', last: 'pipeline-view.last', by: 'pipeline-view.by', show: 'pipeline-view.show' };
@@ -986,7 +992,8 @@ function reset() {
   store = null;
   data = null;
   model = EMPTY;
-  plan = { changes: [], hidden: [] };
+  plan = { changes: [] };
+  scroller.scrollTop = 0;
   events = [];
   clearLights();
   only = null;
