@@ -102,9 +102,33 @@ export function laneUrl(repo, lane) {
   return lane.includes(':') ? '' : branchUrl(site, lane);
 }
 
+// The machine and the role of a runner, from its name: <project>-<role>-oci[-<machine>][-<number>]. Without a machine in
+// the name it is on the first A1. A machine that is not listed here goes by what the name calls it.
+const A1 = '4 OCPU, 24 GB, ARM';
+const MICRO = '1 GB, x86';
+const MACHINES = new Map([['', ['A1', A1]], ['a1b', ['A1 b', A1]], ['micro1', ['Micro 1', MICRO]], ['micro2', ['Micro 2', MICRO]]]);
+const ROLES = new Map([['ci', 'CI'], ['wkr', 'Worker'], ['rvw', 'Review'], ['ops', 'Ops'], ['deploy', 'Deploy']]);
+const HOSTED = 'GitHub-hosted';
+const OTHERS = 'Other runners';
+export function machineOf(runner) {
+  const [, role, tag = ''] = runner.match(/-([a-z]+)-oci(?:-([a-z][a-z0-9]*))?(?:-\d+)?$/) || [];
+  if (!role) return { vm: /^GitHub Actions \d+$/.test(runner) ? HOSTED : OTHERS, spec: '', role: '' };
+  const [vm, spec] = MACHINES.get(tag) || [tag, ''];
+  return { vm, spec, role: ROLES.get(role) || role };
+}
+const byName = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+// Known names in their order, then the others by name, then `last`.
+const inOrder = (known, last = []) => {
+  const rank = (x) => (last.includes(x) ? known.length + 1 + last.indexOf(x) : known.includes(x) ? known.indexOf(x) : known.length);
+  return (a, b) => rank(a) - rank(b) || byName(a, b);
+};
+const vmOrder = inOrder([...MACHINES.values()].map(([vm]) => vm), [HOSTED, OTHERS]);
+const roleOrder = inOrder([...ROLES.values()]);
+
 // Returns [{ name, url, cards }]. A card is { key, id, refs, title, url, state, run, stage, tone, note, at }: `id`, `run` and
 // each of `refs` are { text, url }, `url` is the title's page and `state` the page that explains the state. An empty
 // address means there is no page for it. `tone` is one of STATES, or Cancelled, Skipped or Idle.
+// A machine also has `sub`, the line under its name, and its cards have `group`, the heading they are under.
 // `view` is one of VIEWS; it does not apply to workflows and machines.
 export function boardColumns(by, data, model, view = EVERYTHING) {
   const site = `https://github.com/${data.repo}`;
@@ -140,11 +164,20 @@ export function boardColumns(by, data, model, view = EVERYTHING) {
       const later = known && ((known.j.end ?? Infinity) - (j.end ?? Infinity) || known.j.start - j.start);
       if (!known || later < 0) last.set(j.runner, { j, r });
     }
-    const cards = [...last].sort(([a], [b]) => a.localeCompare(b)).map(([name, { j, r }]) => ({
-      key: name, id: { text: name, url: '' }, refs: [laneRef(r)].filter((x) => x.text), title: j.name, url: j.url || r.url, state: j.url || r.url, run: { text: r.workflow, url: r.url },
+    const cards = [...last].sort(([a], [b]) => byName(a, b)).map(([name, { j, r }]) => ({
+      key: name, group: machineOf(name).role, id: { text: name, url: '' }, refs: [laneRef(r)].filter((x) => x.text), title: j.name, url: j.url || r.url, state: j.url || r.url, run: { text: r.workflow, url: r.url },
       tone: j.end == null ? 'Running' : 'Idle', note: j.end == null ? 'started' : 'last job ended', at: j.end ?? j.start,
     }));
-    return [{ name: 'Busy', url: '', cards: cards.filter((c) => c.tone === 'Running') }, { name: 'Idle', url: '', cards: cards.filter((c) => c.tone !== 'Running') }];
+    return [...new Set(cards.map((c) => machineOf(c.key).vm))].sort(vmOrder).map((vm) => {
+      const here = cards.filter((c) => machineOf(c.key).vm === vm);
+      const busy = here.filter((c) => c.tone === 'Running');
+      const isBusy = (role) => busy.some((c) => c.group === role);
+      const { spec } = machineOf(here[0].key);
+      return {
+        name: vm, url: '', sub: `${busy.length} of ${here.length} busy${spec && ` · ${spec}`}`,
+        cards: here.sort((a, b) => isBusy(b.group) - isBusy(a.group) || roleOrder(a.group, b.group) || busy.includes(b) - busy.includes(a)),
+      };
+    });
   }
   const shows = SHOWS.get(view);
   const milestone = shows && currentMilestone(data.items);

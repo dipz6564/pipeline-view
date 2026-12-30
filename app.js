@@ -695,8 +695,8 @@ function drawBoard() {
     let cards = only ? c.cards.filter((k) => k.tone === only) : c.cards;
     if (!fromRuns) cards = [...cards].sort((a, b) => (URGENT.indexOf(a.tone) + 1 || 9) - (URGENT.indexOf(b.tone) + 1 || 9));
     const urgent = fromRuns ? 0 : cards.filter((k) => URGENT.includes(k.tone)).length;
-    const all = expanded.has(`${by}/${c.name}`);
-    return { name: c.name, url: c.url, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
+    const all = cards.some((k) => k.group) || expanded.has(`${by}/${c.name}`);
+    return { name: c.name, url: c.url, sub: c.sub, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
   const empty = !counts.length && loaded && !data.error;
   const stamp = JSON.stringify([by, show, only, columns, counts, empty]);
@@ -733,7 +733,7 @@ function drawBoard() {
   }));
   const link = (part, className) => (part.url ? el('a', { className, href: part.url, target: '_blank', rel: 'noreferrer', textContent: part.text }) : el('span', { className, textContent: part.text }));
   box.replaceChildren(...columns.filter((c) => c.total).map((c) => {
-    const list = el('ul', {}, ...c.cards.map((k) => {
+    const list = el('ul', {}, ...c.cards.flatMap((k, n) => {
       const at = model.pipeline && (by === 'State' || by === 'Status') && k.tone !== 'Done' ? wayAt(k.stage) : -1;
       const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.flatMap((_, i) => [...(i ? [el('s')] : []), i === at ? stateMark(k.tone) : el('i', { className: i < at ? 'past' : '' })]))];
       const li = el('li', { className: `card ${k.tone.toLowerCase()}${hot(k.tone) ? ' urgent' : ''}` },
@@ -741,12 +741,12 @@ function drawBoard() {
         el('span', { className: 'clip' }, link({ text: k.title, url: k.url }, 'title')), // so that only the words are the link
         el('span', { className: 'foot' }, ...(k.run ? [link(k.run, 'run')] : []), el('span', { className: 'when', textContent: k.when }), ...way));
       li.dataset.id = k.key;
-      return li;
+      return k.group && k.group !== c.cards[n - 1]?.group ? [el('li', { className: 'group' }, el('h3', { textContent: k.group })), li] : [li];
     }));
     if (c.total > c.cards.length) {
       list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); sectionOf(c.name)?.querySelectorAll('.card')[c.cards.length]?.querySelector('a.title')?.focus({ preventScroll: true }); } })));
     }
-    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, ...(TONES.includes(c.name) ? [stateMark(c.name)] : []), link({ text: c.name, url: c.url }, 'name'), el('span', { className: 'count', textContent: c.total })), list);
+    const section = el('section', { className: c.name === 'Needs you' ? 'you' : '' }, el('h2', {}, ...(TONES.includes(c.name) ? [stateMark(c.name)] : []), link({ text: c.name, url: c.url }, 'name'), el('span', { className: 'count', textContent: c.total })), ...(c.sub ? [el('p', { className: 'sub', textContent: c.sub })] : []), list);
     section.style.setProperty('--glow', glowOf(c));
     section.dataset.name = c.name;
     return section;
@@ -826,7 +826,7 @@ const NOTES = {
   State: 'Worked out from labels, pull requests and runs. Closed items stay for 7 days.',
   Status: 'In progress means a run is going, a pull request is open, or work has begun. Closed items stay for 7 days.',
   Workflow: 'Every workflow that ran in the chosen time, newest run first.',
-  Machine: 'Every runner that took a job in the chosen time. An idle runner may also be switched off.',
+  Machine: 'Every runner that took a job in the chosen time, by the machine its name tells. An idle runner may also be switched off.',
 };
 
 // ---------- data and controls ----------
