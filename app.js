@@ -4,7 +4,7 @@ import { createOrbit } from './orbit.js';
 import { createStore, github } from './store.js';
 
 const $ = (id) => document.getElementById(id);
-const ROWS = 8; // rows in view; more running ones are below, to scroll to
+const ROWS = 8; // rows in view; more are below, to scroll to
 const LIVE_DELAY = 60_000; // GitHub is asked every 45 s, so live shows a moment that is already known
 const FLIGHT = 1000; // ms on screen for one light from a stage to what its step uses
 const EVERY = 320; // ms between the lights of a step that is still running
@@ -389,7 +389,7 @@ function draw(clock) {
 
   model.stations.forEach((s, i) => text(s.name, L.label + i * L.stage + 1, 26, 13, active.some((a) => a.run.lane && a.run.station === s.key) ? TEXT : MUTED, w, true));
   const below = Math.round(rows.length - ROWS - scrolled / L.row);
-  if (below > 0) text(`${below} more running below`, EDGE, 26, 12.5, '#ffc77d', L.label - 40);
+  if (below > 0) text(`${below} more below`, EDGE, 26, 12.5, '#ffc77d', L.label - 40);
   g.save();
   g.beginPath();
   g.rect(0, ROW_Y - 6, L.w, L.end - ROW_Y + 12);
