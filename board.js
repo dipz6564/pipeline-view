@@ -165,17 +165,16 @@ export function boardColumns(by, data, model, view = EVERYTHING) {
       if (!known || later < 0) last.set(j.runner, { j, r });
     }
     const cards = [...last].sort(([a], [b]) => byName(a, b)).map(([name, { j, r }]) => ({
-      key: name, group: machineOf(name).role, id: { text: name, url: '' }, refs: [laneRef(r)].filter((x) => x.text), title: j.name, url: j.url || r.url, state: j.url || r.url, run: { text: r.workflow, url: r.url },
-      tone: j.end == null ? 'Running' : 'Idle', note: j.end == null ? 'started' : 'last job ended', at: j.end ?? j.start,
+      key: name, group: j.end == null ? 'Busy' : 'Idle', role: machineOf(name).role, id: { text: name, url: '' }, refs: [laneRef(r)].filter((x) => x.text), title: j.name, url: j.url || r.url, state: j.url || r.url, run: { text: r.workflow, url: r.url },
+      tone: j.end == null ? 'Running' : 'Idle', note: j.end == null ? 'started' : '', at: j.end ?? j.start,
     }));
     return [...new Set(cards.map((c) => machineOf(c.key).vm))].sort(vmOrder).map((vm) => {
       const here = cards.filter((c) => machineOf(c.key).vm === vm);
       const busy = here.filter((c) => c.tone === 'Running');
-      const isBusy = (role) => busy.some((c) => c.group === role);
       const { spec } = machineOf(here[0].key);
       return {
         name: vm, url: '', sub: `${busy.length} of ${here.length} busy${spec && ` · ${spec}`}`,
-        cards: here.sort((a, b) => isBusy(b.group) - isBusy(a.group) || roleOrder(a.group, b.group) || busy.includes(b) - busy.includes(a)),
+        cards: here.sort((a, b) => busy.includes(b) - busy.includes(a) || roleOrder(a.role, b.role)),
       };
     });
   }

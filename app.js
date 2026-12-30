@@ -717,7 +717,7 @@ function drawBoard() {
     let cards = only ? c.cards.filter((k) => k.tone === only) : c.cards;
     if (!fromRuns) cards = [...cards].sort((a, b) => (URGENT.indexOf(a.tone) + 1 || 9) - (URGENT.indexOf(b.tone) + 1 || 9));
     const urgent = fromRuns ? 0 : cards.filter((k) => URGENT.includes(k.tone)).length;
-    const all = cards.some((k) => k.group) || expanded.has(`${by}/${c.name}`);
+    const all = cards.some((k) => k.role) || expanded.has(`${by}/${c.name}`);
     return { name: c.name, url: c.url, sub: c.sub, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
   const empty = !counts.length && loaded && !data.error;
@@ -754,8 +754,22 @@ function drawBoard() {
     return li;
   }));
   const link = (part, className) => (part.url ? el('a', { className, href: part.url, target: '_blank', rel: 'noreferrer', textContent: part.text }) : el('span', { className, textContent: part.text }));
+  // A runner: one line with its name and role, then its job. What is idle takes two lines in all.
+  const runner = (k) => {
+    const role = k.role ? [el('span', { className: 'role', textContent: k.role })] : [];
+    const refs = k.refs.map((r) => link(r, 'ref')), run = link(k.run, 'run'), when = el('span', { className: 'when', textContent: k.when });
+    const title = el('span', { className: 'clip' }, link({ text: k.title, url: k.url }, 'title'));
+    const top = el('span', { className: 'top' }, stateMark(k.tone), link(k.id, 'id'), ...role);
+    const li = el('li', { className: `card runner ${k.tone.toLowerCase()}` }, top, ...(k.group === 'Idle' ? [el('span', { className: 'job' }, title, ...refs, when)] : [el('span', { className: 'job' }, title, ...refs), el('span', { className: 'foot' }, run, when)]));
+    for (const part of li.querySelectorAll('.id, .title, .run, .ref')) part.title = part.textContent; // they may be cut short
+    if (k.group === 'Idle') title.firstChild.title = `${k.run.text} / ${k.title}`;
+    li.dataset.id = k.key;
+    return li;
+  };
+  const heading = (k, c) => el('li', { className: `group ${k.tone.toLowerCase()}` }, el('h3', {}, `${k.group} `, el('b', { textContent: c.tones.find(([tone]) => tone === k.tone)[1] })), ...(k.group === 'Idle' ? [el('span', { textContent: 'last job' })] : []));
   box.replaceChildren(...columns.filter((c) => c.total).map((c) => {
     const list = el('ul', {}, ...c.cards.flatMap((k, n) => {
+      if (k.group) return [...(k.group !== c.cards[n - 1]?.group ? [heading(k, c)] : []), runner(k)];
       const at = model.pipeline && (by === 'State' || by === 'Status') && k.tone !== 'Done' ? wayAt(k.stage) : -1;
       const way = at < 0 ? [] : [el('span', { className: 'way', title: `At ${k.stage}` }, ...WAY.flatMap((_, i) => [...(i ? [el('s')] : []), i === at ? stateMark(k.tone) : el('i', { className: i < at ? 'past' : '' })]))];
       const li = el('li', { className: `card ${k.tone.toLowerCase()}${hot(k.tone) ? ' urgent' : ''}` },
@@ -763,7 +777,7 @@ function drawBoard() {
         el('span', { className: 'clip' }, link({ text: k.title, url: k.url }, 'title')), // so that only the words are the link
         el('span', { className: 'foot' }, ...(k.run ? [link(k.run, 'run')] : []), el('span', { className: 'when', textContent: k.when }), ...way));
       li.dataset.id = k.key;
-      return k.group && k.group !== c.cards[n - 1]?.group ? [el('li', { className: 'group' }, el('h3', { textContent: k.group })), li] : [li];
+      return [li];
     }));
     if (c.total > c.cards.length) {
       list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); sectionOf(c.name)?.querySelectorAll('.card')[c.cards.length]?.querySelector('a.title')?.focus({ preventScroll: true }); } })));
@@ -848,7 +862,7 @@ const NOTES = {
   State: 'Worked out from labels, pull requests and runs. Closed items stay for 7 days.',
   Status: 'In progress means a run is going, a pull request is open, or work has begun. Closed items stay for 7 days.',
   Workflow: 'Every workflow that ran in the chosen time, newest run first.',
-  Machine: 'Every runner that took a job in the chosen time, by the machine its name tells. An idle runner may also be switched off.',
+  Machine: 'Every runner that took a job in the chosen time, by the machine its name tells: the busy ones, then the idle ones with their last job. An idle runner may also be switched off.',
 };
 
 // ---------- data and controls ----------
