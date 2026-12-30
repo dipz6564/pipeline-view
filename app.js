@@ -695,7 +695,7 @@ function drawBoard() {
     let cards = only ? c.cards.filter((k) => k.tone === only) : c.cards;
     if (!fromRuns) cards = [...cards].sort((a, b) => (URGENT.indexOf(a.tone) + 1 || 9) - (URGENT.indexOf(b.tone) + 1 || 9));
     const urgent = fromRuns ? 0 : cards.filter((k) => URGENT.includes(k.tone)).length;
-    const all = by === 'Machine' || expanded.has(`${by}/${c.name}`);
+    const all = cards.some((k) => k.group) || expanded.has(`${by}/${c.name}`);
     return { name: c.name, url: c.url, sub: c.sub, total: cards.length, tones: tally(cards), cards: (all ? cards : cards.slice(0, urgent + SHOWN)).map((k) => ({ ...k, when: `${k.note} ${ago(k.at)}`.trim() })) };
   });
   const empty = !counts.length && loaded && !data.error;
@@ -741,7 +741,7 @@ function drawBoard() {
         el('span', { className: 'clip' }, link({ text: k.title, url: k.url }, 'title')), // so that only the words are the link
         el('span', { className: 'foot' }, ...(k.run ? [link(k.run, 'run')] : []), el('span', { className: 'when', textContent: k.when }), ...way));
       li.dataset.id = k.key;
-      return k.group && k.group !== c.cards[n - 1]?.group ? [el('li', { className: 'group', textContent: k.group }), li] : [li];
+      return k.group && k.group !== c.cards[n - 1]?.group ? [el('li', { className: 'group' }, el('h3', { textContent: k.group })), li] : [li];
     }));
     if (c.total > c.cards.length) {
       list.append(el('li', {}, el('button', { type: 'button', className: 'more', textContent: `Show ${c.total - c.cards.length} more`, onclick: () => { expanded.add(`${by}/${c.name}`); drawBoard(); sectionOf(c.name)?.querySelectorAll('.card')[c.cards.length]?.querySelector('a.title')?.focus({ preventScroll: true }); } })));

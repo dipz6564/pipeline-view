@@ -13,7 +13,8 @@ A web page that shows what a repository's GitHub Actions runs are doing, in two 
   Workflow and Machine. In the picture on top every column is a core with its count, and its items orbit it: running
   ones as comets, failed ones red. Click one to go to its card. Each part of a card is its own link: the issue, the pull
   request, the run, the state (to the run that explains it) and the title. The counts at the top right show only the
-  items in one state. What runs or failed comes first in each column, except in Workflow, where the newest run does.
+  items in one state. What runs or failed comes first in each column, except in Workflow, where the newest run does, and in
+  Machine, where the roles with a busy runner do.
   "Show" narrows Stage, State and Status to one view: My approvals, Needs you, Stuck, Current milestone, Running now,
   Backlog, Epics, Urgent, Bug triage or Open PRs. The page remembers the choice. The current milestone is the first open
   one, by name, that still has open issues. A repository without the pipeline's workflows has no "Show".
