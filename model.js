@@ -124,36 +124,32 @@ export function buildModel({ runs, prs }) {
 }
 
 // Which lane sits in which column over time. A new lane takes a free column, else the one that has been quiet longest.
-// Lanes that find every column busy are listed in `hidden`, never dropped silently.
+// Lanes that find every column busy get an extra one after them, for as long as they are busy.
 export function assignColumns(model, count) {
   const columns = Array.from({ length: count }, () => ({ lane: null, busyUntil: -Infinity }));
   const changes = [];
-  const hidden = [];
   for (const r of model.runs) {
     if (!r.lane) continue;
-    let i = columns.findIndex((c) => c.lane === r.lane);
+    let i = columns.findIndex((c, n) => c.lane === r.lane && (n < count || c.busyUntil > r.start));
     if (i < 0) {
-      const free = columns.map((c, n) => [c, n]).filter(([c]) => c.busyUntil <= r.start).sort((a, b) => a[0].busyUntil - b[0].busyUntil)[0];
-      if (!free) {
-        hidden.push(r);
-        continue;
-      }
-      i = free[1];
-      columns[i] = { lane: r.lane, busyUntil: -Infinity };
-      changes.push({ at: r.start, column: i, lane: r.lane });
+      const free = columns.map((c, n) => [c, n]).filter(([c]) => c.busyUntil <= r.start).sort((a, b) => (a[1] >= count) - (b[1] >= count) || a[0].busyUntil - b[0].busyUntil)[0];
+      i = free ? free[1] : columns.length;
+      columns[i] = { at: r.start, column: i, lane: r.lane, busyUntil: -Infinity };
+      changes.push(columns[i]);
     }
     columns[i].busyUntil = Math.max(columns[i].busyUntil, r.end);
   }
-  return { changes, hidden };
+  return { changes };
 }
 
+// The lanes in the `count` columns at time t, then those in the extra ones that are busy.
 export function columnsAt({ changes }, count, t) {
   const now = Array(count).fill(null);
   for (const c of changes) {
     if (c.at > t) break;
-    now[c.column] = c.lane;
+    now[c.column] = c.column < count || c.busyUntil > t ? c.lane : null;
   }
-  return now;
+  return now.filter((lane, i) => i < count || lane);
 }
 
 // What a run is doing at time t. "waiting" means GitHub has the run but no runner is working on it.

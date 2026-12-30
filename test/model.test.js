@@ -49,7 +49,7 @@ test('skipped steps make no ball, failed ones are marked, unfinished ones stay o
   assert.deepEqual([0, 1, 2].map((t) => stateAt(m.runs[0], t)), ['none', 'waiting', 'working']);
 });
 
-test('a full board gives a new lane the longest quiet column and reports what does not fit', () => {
+test('a full board gives a new lane the longest quiet column, and what does not fit a row below while it runs', () => {
   const m = buildModel({ prs: [], runs: [
     run(1, 'claude-plan', 'claude-plan issue 1', { end: 5 }), run(2, 'claude-plan', 'claude-plan issue 2', { end: 50 }),
     run(10, 'claude-plan', 'claude-plan issue 3', { end: 40 }), run(20, 'claude-plan', 'claude-plan issue 4', { end: 30 }),
@@ -57,8 +57,18 @@ test('a full board gives a new lane the longest quiet column and reports what do
   const plan = assignColumns(m, 2);
   assert.deepEqual(columnsAt(plan, 2, 0), [null, null]);
   assert.deepEqual(columnsAt(plan, 2, 3), ['#1', '#2']);
-  assert.deepEqual(columnsAt(plan, 2, 20), ['#3', '#2']);
-  assert.deepEqual(plan.hidden.map((r) => r.lane), ['#4']);
+  assert.deepEqual(columnsAt(plan, 2, 19), ['#3', '#2']);
+  assert.deepEqual(columnsAt(plan, 2, 25), ['#3', '#2', '#4']);
+  assert.deepEqual(columnsAt(plan, 2, 30), ['#3', '#2']);
+});
+
+test('rows below close up when one ends, are used again, and a lane goes back up when there is room', () => {
+  const go = (start, n, end) => run(start, 'claude-plan', `claude-plan issue ${n}`, { end });
+  const plan = assignColumns(buildModel({ prs: [], runs: [go(1, 1, 50), go(2, 2, 10), go(3, 3, 20), go(4, 3, 30), go(12, 4, 15), go(40, 3, 60), go(41, 5, null)] }), 1);
+  const at = (t) => columnsAt(plan, 1, t);
+  assert.deepEqual([5, 11, 13, 25, 35, 45].map(at), [['#1', '#2', '#3'], ['#1', '#3'], ['#1', '#4', '#3'], ['#1', '#3'], ['#1'], ['#1', '#3', '#5']]);
+  const back = assignColumns(buildModel({ prs: [], runs: [go(1, 1, 10), go(2, 2, 12), go(20, 2, 30)] }), 1);
+  assert.deepEqual([5, 11, 25].map((t) => columnsAt(back, 1, t)), [['#1', '#2'], ['#1', '#2'], ['#2']]);
 });
 
 test('steps that never got an end stop with their run', () => {
