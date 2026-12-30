@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildModel } from '../model.js';
-import { boardColumns, groupings, laneUrl, placeItems } from '../board.js';
+import { boardColumns, groupings, laneUrl, machineOf, placeItems } from '../board.js';
 
 const item = (number, labels = [], extra = {}) => ({ number, title: `t${number}`, url: '', labels, pull: false, draft: false, merged: false, closed: null, updated: number, ...extra });
 const run = (id, workflow, title, extra = {}) => ({ id, attempt: 1, workflow, title, status: 'completed', conclusion: 'success', branch: 'main', sha: 'c', url: `run${id}`, start: id, end: id + 10, jobs: [], ...extra });
@@ -45,7 +45,35 @@ test('runs by workflow, and runners by what they do now', () => {
   const job = (runner, start, end) => ({ name: 'j', runner, conclusion: null, start, end, steps: [] });
   const model = buildModel({ prs: [], runs: [run(1, 'tests', 'one', { jobs: [job('m1', 1, 5), job('m2', 1, 5)] }), run(2, 'tests', 'two', { conclusion: 'failure', jobs: [job('m1', 6, null), job('', 6, null)] })] });
   assert.deepEqual(boardColumns('Workflow', {}, model).map((c) => [c.name, c.cards.map((k) => [k.title, k.tone])]), [['tests', [['two', 'Failed'], ['one', 'Done']]]]);
-  assert.deepEqual(boardColumns('Machine', {}, model).map((c) => [c.name, c.cards.map((k) => [k.id.text, k.tone])]), [['Busy', [['m1', 'Running']]], ['Idle', [['m2', 'Idle']]]]);
+  assert.deepEqual(boardColumns('Machine', {}, model).map((c) => [c.name, c.cards.map((k) => [k.id.text, k.tone])]), [['Other runners', [['m1', 'Running'], ['m2', 'Idle']]]]);
+});
+
+test('the name of a runner tells its machine and role', () => {
+  const cases = {
+    'lekhapal-ci-oci-1': ['A1', 'CI'], 'lekhapal-ops-oci': ['A1', 'Ops'], 'lekhapal-deploy-oci': ['A1', 'Deploy'], 'lekhapal-wkr-oci-12': ['A1', 'Worker'],
+    'lekhapal-rvw-oci-a1b': ['A1 b', 'Review'], 'lekhapal-ci-oci-a1b-2': ['A1 b', 'CI'], 'lekhapal-ops-oci-micro1': ['Micro 1', 'Ops'], 'lekhapal-rvw-oci-micro2': ['Micro 2', 'Review'],
+    'lekhapal-ci-oci-a2-3': ['a2', 'CI'], 'lekhapal-gpu-oci-1': ['A1', 'gpu'], 'lekhapal-ci-oci-constructor': ['constructor', 'CI'],
+    'GitHub Actions 12': ['GitHub-hosted', ''], 'lekhapal-subscription-isolated': ['Other runners', ''], m1: ['Other runners', ''],
+  };
+  assert.deepEqual(Object.fromEntries(Object.keys(cases).map((name) => [name, [machineOf(name).vm, machineOf(name).role]])), cases);
+  assert.deepEqual(['lekhapal-ci-oci-1', 'lekhapal-ci-oci-micro1', 'lekhapal-ci-oci-a2'].map((name) => machineOf(name).spec), ['4 OCPU, 24 GB, ARM', '1 GB, x86', '']);
+});
+
+test('machines are columns, with what is busy first', () => {
+  const job = (runner, end = 5) => ({ name: 'j', runner, conclusion: null, start: 1, end, steps: [] });
+  const jobs = [
+    job('m1'), job('GitHub Actions 3'), job('p-ci-oci-zed'), job('p-ops-oci-micro2'), job('p-ops-oci-micro1', null), job('p-ci-oci-a1b'),
+    job('p-ci-oci-1'), job('p-rvw-oci-1'), job('p-wkr-oci-10', null), job('p-wkr-oci-2', null), job('p-wkr-oci-1'),
+  ];
+  const columns = boardColumns('Machine', {}, buildModel({ prs: [], runs: [run(1, 'tests', 'one', { jobs })] }));
+  assert.deepEqual(columns.map((c) => [c.name, c.sub]), [
+    ['A1', '2 of 5 busy · 4 OCPU, 24 GB, ARM'], ['A1 b', '0 of 1 busy · 4 OCPU, 24 GB, ARM'], ['Micro 1', '1 of 1 busy · 1 GB, x86'], ['Micro 2', '0 of 1 busy · 1 GB, x86'],
+    ['zed', '0 of 1 busy'], ['GitHub-hosted', '0 of 1 busy'], ['Other runners', '0 of 1 busy'],
+  ]);
+  assert.deepEqual(columns[0].cards.map((k) => [k.group, k.id.text]), [
+    ['Worker', 'p-wkr-oci-2'], ['Worker', 'p-wkr-oci-10'], ['Worker', 'p-wkr-oci-1'], ['CI', 'p-ci-oci-1'], ['Review', 'p-rvw-oci-1'],
+  ]);
+  assert.deepEqual(boardColumns('Machine', {}, buildModel({ prs: [], runs: [] })), []);
 });
 
 test('a run that was cancelled or skipped is not counted as waiting', () => {

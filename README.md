@@ -38,7 +38,10 @@ The page is static and has no server. Your browser asks the GitHub API directly,
 
 The board does not read a GitHub Project. It works out where each item is from labels, pull requests and runs, so it can
 differ from a Project that is edited by hand. Closed items stay for 7 days. Machine lists the runners that took a job in
-the chosen time; an idle one may also be switched off.
+the chosen time; an idle one may also be switched off. Each machine is a column, with its runners by role and the busy
+ones first. GitHub does not say which machine a runner is on, so the page reads it from the runner's name:
+`<project>-<role>-oci[-<machine>][-<number>]`, where no machine means the first A1. A new machine gets a column by itself;
+its full name and size can be added in `board.js`. Names outside this scheme are under "Other runners".
 
 Stations and workflow names are listed at the top of `model.js`, the board's rules and views at the top of `board.js`.
 A repository without those workflows gets its own workflows as stations, and no Stage or State.
