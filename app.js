@@ -4,7 +4,7 @@ import { createOrbit } from './orbit.js';
 import { createStore, github } from './store.js';
 
 const $ = (id) => document.getElementById(id);
-const ROWS = 8;
+const ROWS = 8; // rows in view; more running ones are below, to scroll to
 const LIVE_DELAY = 60_000; // GitHub is asked every 45 s, so live shows a moment that is already known
 const FLIGHT = 1000; // ms on screen for one light from a stage to what its step uses
 const EVERY = 320; // ms between the lights of a step that is still running
@@ -18,7 +18,7 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const EMPTY = { runs: [], lanes: new Map(), steps: [], pipeline: true, stations: STATIONS, control: [] };
 let model = EMPTY;
 let data = null;
-let plan = { changes: [], hidden: [] };
+let plan = { changes: [] };
 let events = [];
 let from = Date.now() - 86_400_000;
 let to = Date.now();
@@ -53,6 +53,8 @@ const controlX = (i) => EDGE + i * L.control;
 
 // ---------- drawing ----------
 const canvas = $('board');
+const scroller = $('rows'); // lies over the rows: the canvas draws them where it is scrolled to
+let scrolled = 0;
 const g = canvas.getContext('2d');
 let hover = -1;
 let ratio = 1;
@@ -147,7 +149,8 @@ const pageOf = (lane) => (data ? laneUrl(data.repo, lane) : '');
 // ---------- links over the picture: real ones, so they open, copy and take focus like those on the board ----------
 let spots = []; // what the last picture drew that has a page
 // `words` are the pieces of text that are the link, as [left, baseline, width, size]. Only they take a click.
-const spot = (key, url, label, words) => {
+// Those of a row are in the scroller, so that they move, and are reached, with it.
+const spot = (key, url, label, words, inRow = false) => {
   const shown = words.filter(([, , wide]) => wide > 0);
   if (!url || !shown.length) return;
   const x = Math.round(Math.min(...shown.map(([left]) => left)));
@@ -155,7 +158,7 @@ const spot = (key, url, label, words) => {
   const pieces = shown.map(([left, base, wide, size]) => [left - x, base - size - y, wide, size + 4].map(Math.round));
   const w = Math.max(...pieces.map(([left, , wide]) => left + wide));
   const h = Math.max(...pieces.map(([, top, , tall]) => top + tall));
-  spots.push({ key, url, label, box: [x, y, w, h], pieces });
+  spots.push({ key, url, label, box: [x, inRow ? Math.round(y - ROW_Y + scrolled) : y, w, h], pieces, inRow });
 };
 const links = new Map(); // key -> its link, changed in place so that focus and a click are not lost
 function placeLinks() {
@@ -168,7 +171,7 @@ function placeLinks() {
       a.target = '_blank';
       a.rel = 'noreferrer';
       links.set(s.key, a);
-      layer.append(a);
+      (s.inRow ? scroller : layer).append(a);
     }
     kept.add(s.key);
     if (a.getAttribute('href') !== s.url) a.href = s.url;
@@ -225,8 +228,10 @@ function wayOf(run, kind, rows) {
     const row = rows.indexOf(run.lane);
     if (row < 0) return null;
     const x = L.label + (model.stations.findIndex((s) => s.key === run.station) + 1) * L.stage - GAP;
-    const y = ROW_Y + (row + 0.5) * L.row, gx = x + GAP / 2;
-    points.push([x, y], [gx - 2, y + 1.5], [gx, y + 7]);
+    const y = ROW_Y + (row + 0.5) * L.row - scrolled, gx = x + GAP / 2;
+    // From a row that is scrolled out of view the light comes from that edge.
+    if (y > ROW_Y && y < L.end) points.push([x, y], [gx - 2, y + 1.5], [gx, y + 7]);
+    else if (y <= ROW_Y) points.push([gx, ROW_Y]);
     curve(gx, L.end, tx, L.toolsY);
   } else {
     curve(controlX(model.control.findIndex((s) => s.key === run.station)) + (L.control - GAP) / 2, L.controlY, tx, L.toolsY + TOOL_H);
@@ -348,6 +353,13 @@ function stop(x, y, w, now) {
   return word;
 }
 
+function placeScroller(count) {
+  const set = (node, name, value) => { if (node.style[name] !== value) node.style[name] = value; };
+  set(scroller, 'top', `${ROW_Y}px`);
+  set(scroller, 'height', `${Math.round(L.row * ROWS)}px`);
+  set(scroller.firstElementChild, 'height', `${Math.round(L.row * count)}px`);
+  scrolled = scroller.scrollTop;
+}
 function draw(clock) {
   ratio = devicePixelRatio || 1;
   const { clientWidth: cw, clientHeight: ch } = canvas;
@@ -360,17 +372,22 @@ function draw(clock) {
   g.clearRect(0, 0, cw, ch);
   spots = [];
   const rows = columnsAt(plan, ROWS, t);
+  placeScroller(rows.length);
   const active = model.steps.filter((s) => s.start <= t && t < s.end);
   for (const s of active) for (const key of [place(s.run), s.kind]) light(key, s, clock);
   const w = L.stage - GAP;
   const h = Math.min(56, L.row - 8);
 
   model.stations.forEach((s, i) => text(s.name, L.label + i * L.stage + 1, 26, 13, active.some((a) => a.run.lane && a.run.station === s.key) ? TEXT : MUTED, w, true));
-  const hidden = plan.hidden.filter((r) => r.start <= t && t < r.end).length;
-  if (hidden) text(`+${hidden} more running`, EDGE, 26, 12.5, '#ffc77d', L.label - 40);
+  const below = Math.round(rows.length - ROWS - scrolled / L.row);
+  if (below > 0) text(`${below} more running below`, EDGE, 26, 12.5, '#ffc77d', L.label - 40);
+  g.save();
+  g.beginPath();
+  g.rect(0, ROW_Y - 6, L.w, L.end - ROW_Y + 12);
+  g.clip();
 
   rows.forEach((key, row) => {
-    const top = ROW_Y + row * L.row;
+    const top = ROW_Y + row * L.row - scrolled;
     const y = top + L.row / 2;
     const lane = key && model.lanes.get(key);
     if (!lane) return;
@@ -395,8 +412,8 @@ function draw(clock) {
     const number = text(lane.key, EDGE, y - (roomy ? 11 : 3), 14, busy ? '#ffffff' : '#b9bfd0', L.label - 44, true);
     const tint = busy ? '#b9bfd0' : '#9aa2b8';
     const named = roomy ? lines(title, EDGE, y + 6, 12, tint, L.label - 44) : [text(title, EDGE, y + 13, 12, tint, L.label - 44)];
-    spot(`${key}`, pageOf(key), `Open ${key}`, [number]);
-    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, named);
+    spot(`${key}`, pageOf(key), `Open ${key}`, [number], true);
+    if (title) spot(`${key}/title`, lane.pr?.url || pageOf(key), lane.pr ? `PR ${lane.pr.number}: ${title}` : `Open ${key}`, named, true);
     cells.forEach((c, i) => {
       const x = L.label + i * L.stage;
       if (!c.run) return dot(x + 9, y, 3, i < reached ? '#4a5270' : FAINT);
@@ -406,12 +423,13 @@ function draw(clock) {
       const said = `${lane.key} ${model.stations[i].name}: open ${shown && shown.step ? 'the log' : 'the run'}`;
       if (shown) {
         const name = working(x, y - h / 2, w, h, shown, c);
-        spot(cell, stepUrl(c.run, shown.step), said, name);
+        spot(cell, stepUrl(c.run, shown.step), said, name, true);
       } else {
-        spot(cell, c.run.url, said, [stop(x, y, w, c)]);
+        spot(cell, c.run.url, said, [stop(x, y, w, c)], true);
       }
     });
   });
+  g.restore();
 
   model.control.forEach((s, i) => {
     const x = controlX(i), wide = L.control - GAP, y = L.controlY;
@@ -895,16 +913,17 @@ $('scrub').oninput = (e) => {
   t = from + (Number(e.target.value) / 1000) * (to - from);
 };
 const rowAt = (e) => {
-  const row = Math.floor((e.clientY - canvas.getBoundingClientRect().top - ROW_Y) / L.row);
-  return row >= 0 && row < ROWS ? row : -1;
+  const y = e.clientY - canvas.getBoundingClientRect().top;
+  return y >= ROW_Y && y < L.end ? Math.floor((y - ROW_Y + scroller.scrollTop) / L.row) : -1;
 };
-canvas.onclick = (e) => {
+$('sheet').onclick = (e) => {
+  if (e.target.closest('a')) return;
   const key = columnsAt(plan, ROWS, t)[rowAt(e)] || null;
   selected = key === selected ? null : key;
 };
 $('sheet').onpointermove = (e) => {
   hover = e.pointerType === 'mouse' ? rowAt(e) : -1;
-  canvas.style.cursor = columnsAt(plan, ROWS, t)[hover] ? 'pointer' : '';
+  $('sheet').style.cursor = columnsAt(plan, ROWS, t)[hover] ? 'pointer' : '';
 };
 $('sheet').onpointerleave = () => { hover = -1; };
 
