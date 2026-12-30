@@ -15,7 +15,7 @@ A web page that shows what a repository's GitHub Actions runs are doing, in two 
   ones as comets, failed ones red. Click one to go to its card. Each part of a card is its own link: the issue, the pull
   request, the run, the state (to the run that explains it) and the title. The counts at the top right show only the
   items in one state. What runs or failed comes first in each column, except in Workflow, where the newest run does, and in
-  Machine, where the roles with a busy runner do.
+  Machine, where the busy runners do.
   "Show" narrows Stage, State and Status to one view: My approvals, Needs you, Stuck, Current milestone, Running now,
   Backlog, Epics, Urgent, Bug triage or Open PRs. The page remembers the choice. The current milestone is the first open
   one, by name, that still has open issues. A repository without the pipeline's workflows has no "Show".
@@ -40,8 +40,8 @@ The page is static and has no server. Your browser asks the GitHub API directly,
 
 The board does not read a GitHub Project. It works out where each item is from labels, pull requests and runs, so it can
 differ from a Project that is edited by hand. Closed items stay for 7 days. Machine lists the runners that took a job in
-the chosen time; an idle one may also be switched off. Each machine is a column, with its runners by role and the busy
-ones first. GitHub does not say which machine a runner is on, so the page reads it from the runner's name:
+the chosen time; an idle one may also be switched off. Each machine is a column: its busy runners, then its idle ones
+with their last job. GitHub does not say which machine a runner is on, so the page reads it from the runner's name:
 `<project>-<role>-oci[-<machine>][-<number>]`, where no machine means the first A1. A new machine gets a column by itself;
 its full name and size can be added in `board.js`. Names outside this scheme are under "Other runners".
 

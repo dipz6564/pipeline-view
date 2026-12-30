@@ -59,7 +59,7 @@ test('the name of a runner tells its machine and role', () => {
   assert.deepEqual(['lekhapal-ci-oci-1', 'lekhapal-ci-oci-micro1', 'lekhapal-ci-oci-a2'].map((name) => machineOf(name).spec), ['4 OCPU, 24 GB, ARM', '1 GB, x86', '']);
 });
 
-test('machines are columns, with what is busy first', () => {
+test('machines are columns, with the busy runners apart from the idle ones', () => {
   const job = (runner, end = 5) => ({ name: 'j', runner, conclusion: null, start: 1, end, steps: [] });
   const jobs = [
     job('m1'), job('GitHub Actions 3'), job('p-ci-oci-zed'), job('p-ops-oci-micro2'), job('p-ops-oci-micro1', null), job('p-ci-oci-a1b'),
@@ -70,8 +70,8 @@ test('machines are columns, with what is busy first', () => {
     ['A1', '2 of 5 busy · 4 OCPU, 24 GB, ARM'], ['A1 b', '0 of 1 busy · 4 OCPU, 24 GB, ARM'], ['Micro 1', '1 of 1 busy · 1 GB, x86'], ['Micro 2', '0 of 1 busy · 1 GB, x86'],
     ['zed', '0 of 1 busy'], ['GitHub-hosted', '0 of 1 busy'], ['Other runners', '0 of 1 busy'],
   ]);
-  assert.deepEqual(columns[0].cards.map((k) => [k.group, k.id.text]), [
-    ['Worker', 'p-wkr-oci-2'], ['Worker', 'p-wkr-oci-10'], ['Worker', 'p-wkr-oci-1'], ['CI', 'p-ci-oci-1'], ['Review', 'p-rvw-oci-1'],
+  assert.deepEqual(columns[0].cards.map((k) => [k.group, k.role, k.id.text]), [
+    ['Busy', 'Worker', 'p-wkr-oci-2'], ['Busy', 'Worker', 'p-wkr-oci-10'], ['Idle', 'CI', 'p-ci-oci-1'], ['Idle', 'Worker', 'p-wkr-oci-1'], ['Idle', 'Review', 'p-rvw-oci-1'],
   ]);
   assert.deepEqual(boardColumns('Machine', {}, buildModel({ prs: [], runs: [] })), []);
 });
