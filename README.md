@@ -9,7 +9,8 @@ A web page that shows what a repository's GitHub Actions runs are doing, in two 
   says the same in words. It works live and as a replay. The page always opens here, live. Each part is its own link:
   a row's number and title to the issue or pull request, a stage to its run (a working one to the job's log), a lit tool
   to the log of the job using it, and the same in the lists beside the picture. Click a row anywhere else to see its runs.
-  Eight rows are in view. When more are running, the others are below them: scroll the rows to see them.
+  Rows are sorted by issue or PR number, the highest first. Eight are in view; when there are more, scroll the rows.
+  A running one with a low number can be among those below.
 - **Board:** issues, pull requests, runs or runners in columns. "Column by" chooses between Stage, State, Status,
   Workflow and Machine. In the picture on top every column is a core with its count, and its items orbit it: running
   ones as comets, failed ones red. Click one to go to its card. Each part of a card is its own link: the issue, the pull

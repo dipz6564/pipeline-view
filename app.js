@@ -162,7 +162,13 @@ const spot = (key, url, label, words, inRow = false) => {
   spots.push({ key, url, label, box: [x, inRow ? Math.round(y - ROW_Y + scrolled) : y, w, h], pieces, inRow });
 };
 const links = new Map(); // key -> its link, changed in place so that focus and a click are not lost
-const rowOf = (y) => Math.floor(y / L.row);
+// The links of the rows stand in the order they are drawn, so that Tab goes down the rows. The one with focus stays
+// where it is, as moving it would drop the focus; the others are put around it.
+function keepOrder(row) {
+  const held = Math.max(0, row.indexOf(document.activeElement));
+  for (let i = held - 1; i >= 0; i--) if (row[i].nextElementSibling !== row[i + 1]) row[i + 1].before(row[i]);
+  for (let i = held + 1; i < row.length; i++) if (row[i].previousElementSibling !== row[i - 1]) row[i - 1].after(row[i]);
+}
 function placeLinks() {
   const layer = $('links');
   const kept = new Set();
@@ -173,9 +179,7 @@ function placeLinks() {
       a.target = '_blank';
       a.rel = 'noreferrer';
       links.set(s.key, a);
-      // Between the links of the rows above and below, so that Tab goes down the rows.
-      const next = s.inRow && [...scroller.querySelectorAll('a')].find((b) => rowOf(b.offsetTop) > rowOf(s.box[1]));
-      (s.inRow ? scroller : layer).insertBefore(a, next || null);
+      (s.inRow ? scroller : layer).append(a);
     }
     kept.add(s.key);
     if (a.getAttribute('href') !== s.url) a.href = s.url;
@@ -196,6 +200,7 @@ function placeLinks() {
     }
   }
   for (const [key, a] of links) if (!kept.has(key)) { a.remove(); links.delete(key); }
+  keepOrder(spots.filter((s) => s.inRow).map((s) => links.get(s.key)));
 }
 
 // What a station shows at time t: the run that is working, else the latest one.
