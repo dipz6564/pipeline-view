@@ -142,14 +142,18 @@ export function assignColumns(model, count) {
   return { changes };
 }
 
-// The lanes in the `count` columns at time t, then those in the extra ones that are busy.
+// The issue or PR number of a lane. A lane named after a branch has none.
+const numberOf = (lane) => Number(lane?.match(/^(?:#|PR )(\d+)$/)?.[1] ?? (lane ? 0 : -1));
+
+// The lanes in the `count` columns at time t and in the extra ones that are busy, by number, the highest first.
+// Branches come after the numbers, empty columns last.
 export function columnsAt({ changes }, count, t) {
   const now = Array(count).fill(null);
   for (const c of changes) {
     if (c.at > t) break;
     now[c.column] = c.column < count || c.busyUntil > t ? c.lane : null;
   }
-  return now.filter((lane, i) => i < count || lane);
+  return now.filter((lane, i) => i < count || lane).sort((a, b) => numberOf(b) - numberOf(a));
 }
 
 // What a run is doing at time t. "waiting" means GitHub has the run but no runner is working on it.

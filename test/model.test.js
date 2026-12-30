@@ -56,9 +56,9 @@ test('a full board gives a new lane the longest quiet column, and what does not 
   ] });
   const plan = assignColumns(m, 2);
   assert.deepEqual(columnsAt(plan, 2, 0), [null, null]);
-  assert.deepEqual(columnsAt(plan, 2, 3), ['#1', '#2']);
+  assert.deepEqual(columnsAt(plan, 2, 3), ['#2', '#1']);
   assert.deepEqual(columnsAt(plan, 2, 19), ['#3', '#2']);
-  assert.deepEqual(columnsAt(plan, 2, 25), ['#3', '#2', '#4']);
+  assert.deepEqual(columnsAt(plan, 2, 25), ['#4', '#3', '#2']);
   assert.deepEqual(columnsAt(plan, 2, 30), ['#3', '#2']);
 });
 
@@ -66,9 +66,15 @@ test('rows below close up when one ends, are used again, and a lane goes back up
   const go = (start, n, end) => run(start, 'claude-plan', `claude-plan issue ${n}`, { end });
   const plan = assignColumns(buildModel({ prs: [], runs: [go(1, 1, 50), go(2, 2, 10), go(3, 3, 20), go(4, 3, 30), go(12, 4, 15), go(40, 3, 60), go(41, 5, null)] }), 1);
   const at = (t) => columnsAt(plan, 1, t);
-  assert.deepEqual([5, 11, 13, 25, 35, 45].map(at), [['#1', '#2', '#3'], ['#1', '#3'], ['#1', '#4', '#3'], ['#1', '#3'], ['#1'], ['#1', '#3', '#5']]);
+  assert.deepEqual([5, 11, 13, 25, 35, 45].map(at), [['#3', '#2', '#1'], ['#3', '#1'], ['#4', '#3', '#1'], ['#3', '#1'], ['#1'], ['#5', '#3', '#1']]);
   const back = assignColumns(buildModel({ prs: [], runs: [go(1, 1, 10), go(2, 2, 12), go(20, 2, 30)] }), 1);
-  assert.deepEqual([5, 11, 25].map((t) => columnsAt(back, 1, t)), [['#1', '#2'], ['#1', '#2'], ['#2']]);
+  assert.deepEqual([5, 11, 25].map((t) => columnsAt(back, 1, t)), [['#2', '#1'], ['#2', '#1'], ['#2']]);
+});
+
+test('rows go by issue or PR number, the highest first, then branches, then empty rows', () => {
+  const lane = (start, title, branch = 'main') => run(start, 'claude-plan', title, { branch });
+  const m = buildModel({ prs: [], runs: [lane(1, 'claude-plan issue 9'), lane(2, 'x', 'feature/y'), lane(3, 'claude-review PR 101'), lane(4, 'claude-plan issue 10')] });
+  assert.deepEqual(columnsAt(assignColumns(m, 5), 5, 8), ['PR 101', '#10', '#9', 'feature/y', null]);
 });
 
 test('steps that never got an end stop with their run', () => {
